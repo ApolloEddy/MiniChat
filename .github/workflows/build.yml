@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  test-and-build:
+  test-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,10 +19,23 @@ jobs:
         with:
           go-version: '1.22.x'
           cache: false
-      - name: Test
+      - name: Race tests
         run: go test -race ./...
       - name: Vet
         run: go vet ./...
+      - name: Check browser JavaScript
+        run: node --check web/app.js
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+      - name: Test on Windows
+        run: go test ./...
       - name: Parse PowerShell scripts
         shell: pwsh
         run: |
@@ -38,19 +51,51 @@ jobs:
           }
           if ($failed) { exit 1 }
       - name: Build Windows executable
-        env:
-          CGO_ENABLED: '0'
-          GOOS: windows
-          GOARCH: amd64
-        run: go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA}" -o dist/MiniChat.exe .
-      - name: Package
+        shell: pwsh
+        run: go build -trimpath -ldflags "-s -w -X main.version=$env:GITHUB_SHA" -o dist/MiniChat.exe .
+      - name: Windows binding smoke test
+        shell: pwsh
         run: |
-          cp -r scripts dist/scripts
-          cp README.md LICENSE dist/
-          cd dist
-          zip -r ../MiniChat-windows-amd64.zip .
+          $dataDirectory = Join-Path $env:RUNNER_TEMP 'minichat-smoke-data'
+          $process = Start-Process -FilePath .\dist\MiniChat.exe -ArgumentList '-listen', '127.0.0.2:18080', '-open=false', '-data', $dataDirectory -PassThru
+          try {
+            $healthy = $false
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+              try {
+                $health = Invoke-RestMethod -Uri 'http://127.0.0.2:18080/healthz' -TimeoutSec 1
+                if ($health.status -eq 'ok') {
+                  $healthy = $true
+                  break
+                }
+              }
+              catch {
+                Start-Sleep -Milliseconds 250
+              }
+            }
+            if (-not $healthy) { throw 'MiniChat did not become healthy on 127.0.0.2.' }
+
+            $wrongAddressAccepted = $false
+            try {
+              Invoke-RestMethod -Uri 'http://127.0.0.1:18080/healthz' -TimeoutSec 1 | Out-Null
+              $wrongAddressAccepted = $true
+            }
+            catch { }
+            if ($wrongAddressAccepted) { throw 'MiniChat unexpectedly accepted traffic on 127.0.0.1.' }
+          }
+          finally {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+          }
+      - name: Package
+        shell: pwsh
+        run: |
+          $package = 'dist/package'
+          New-Item -ItemType Directory -Force -Path $package | Out-Null
+          Copy-Item dist/MiniChat.exe $package
+          Copy-Item scripts $package -Recurse
+          Copy-Item README.md, LICENSE $package
+          Compress-Archive -Path "$package/*" -DestinationPath dist/MiniChat-windows-amd64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: MiniChat-windows-amd64
-          path: MiniChat-windows-amd64.zip
+          path: dist/MiniChat-windows-amd64.zip
           if-no-files-found: error
