@@ -11,11 +11,14 @@ import (
 )
 
 type ManagedHTTPServer struct {
-	mu      sync.RWMutex
-	address string
-	handler http.Handler
-	server  *http.Server
-	running bool
+	mu           sync.RWMutex
+	address      string
+	boundAddress string
+	handler      http.Handler
+	server       *http.Server
+	cancel       context.CancelFunc
+	running      bool
+	lastError    string
 }
 
 func NewManagedHTTPServer(address string, handler http.Handler) *ManagedHTTPServer {
@@ -30,21 +33,35 @@ func (s *ManagedHTTPServer) Start() error {
 	}
 	listener, err := net.Listen("tcp", s.address)
 	if err != nil {
+		s.lastError = err.Error()
 		return err
 	}
+	baseContext, cancel := context.WithCancel(context.Background())
 	server := &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    64 * 1024,
+		BaseContext: func(net.Listener) context.Context {
+			return baseContext
+		},
 	}
 	s.server = server
+	s.cancel = cancel
+	s.boundAddress = listener.Addr().String()
 	s.running = true
+	s.lastError = ""
 	go func() {
-		_ = server.Serve(listener)
+		err := server.Serve(listener)
+		cancel()
 		s.mu.Lock()
 		if s.server == server {
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.lastError = err.Error()
+			}
 			s.running = false
 			s.server = nil
+			s.cancel = nil
 		}
 		s.mu.Unlock()
 	}()
@@ -54,11 +71,34 @@ func (s *ManagedHTTPServer) Start() error {
 func (s *ManagedHTTPServer) Stop(ctx context.Context) error {
 	s.mu.RLock()
 	server := s.server
+	cancel := s.cancel
 	s.mu.RUnlock()
 	if server == nil {
 		return nil
 	}
-	return server.Shutdown(ctx)
+	if cancel != nil {
+		cancel()
+	}
+	if err := server.Shutdown(ctx); err != nil {
+		_ = server.Close()
+		return err
+	}
+	return nil
+}
+
+func (s *ManagedHTTPServer) Address() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.boundAddress != "" {
+		return s.boundAddress
+	}
+	return s.address
+}
+
+func (s *ManagedHTTPServer) LastError() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastError
 }
 
 func (s *ManagedHTTPServer) Running() bool {
@@ -92,19 +132,25 @@ func (a *AdminController) Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if r.Method != http.MethodGet {
+			if r.Header.Get("Content-Type") != "application/json" {
+				writeError(w, http.StatusUnsupportedMediaType, "控制请求必须使用 application/json")
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+				writeError(w, http.StatusForbidden, "拒绝跨来源控制请求")
+				return
+			}
+		}
 		mux.ServeHTTP(w, r)
 	})
 }
 
 func (a *AdminController) handleStatus(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	if a.network.View().Active {
-		_ = a.network.Refresh(ctx)
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":     version,
 		"teamRunning": a.teamServer.Running(),
+		"teamError":   a.teamServer.LastError(),
 		"teamURL":     a.teamURL,
 		"network":     a.network.View(),
 	})
@@ -125,7 +171,12 @@ func (a *AdminController) handleConfigure(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := a.teamServer.Start(); err != nil {
-		writeError(w, http.StatusInternalServerError, "团队服务启动失败："+err.Error())
+		rollbackError := a.network.Restore(ctx)
+		detail := "团队端口无法监听，网卡配置已自动回滚：" + err.Error()
+		if rollbackError != nil {
+			detail += "；网卡回滚也失败：" + rollbackError.Error()
+		}
+		writeError(w, http.StatusConflict, detail)
 		return
 	}
 	a.handleStatus(w, r)
@@ -139,7 +190,7 @@ func (a *AdminController) handleRepair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.teamServer.Start(); err != nil {
-		writeError(w, http.StatusInternalServerError, "团队服务启动失败："+err.Error())
+		writeError(w, http.StatusConflict, "团队端口无法监听："+err.Error())
 		return
 	}
 	a.handleStatus(w, r)

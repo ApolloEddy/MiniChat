@@ -31,7 +31,7 @@ func main() {
 	}
 
 	listenAddress := flag.String("listen", "10.66.0.1:8080", "团队局域网监听地址")
-	controlAddress := flag.String("control", "127.0.0.1:18081", "仅主机可访问的控制台地址")
+	controlAddress := flag.String("control", "127.0.0.1:0", "仅主机可访问的控制台地址；端口 0 表示自动分配")
 	dataDirectory := flag.String("data", defaultData, "消息、文件和网络恢复点保存目录")
 	adapterOverride := flag.String("adapter", "", "首次启动时指定团队有线网卡名称")
 	manageNetwork := flag.Bool("network", runtime.GOOS == "windows", "自动配置并恢复团队网卡")
@@ -46,6 +46,13 @@ func main() {
 	}
 	if *maxUploadMiB < 1 || *maxUploadMiB > 4096 {
 		log.Fatal("max-upload 必须在 1 到 4096 MiB 之间")
+	}
+	if *manageNetwork {
+		controlHost, _, err := net.SplitHostPort(*controlAddress)
+		controlIP := net.ParseIP(controlHost)
+		if err != nil || controlIP == nil || !controlIP.IsLoopback() {
+			log.Fatal("本机控制台必须绑定数字回环地址，例如 127.0.0.1:0")
+		}
 	}
 
 	if *manageNetwork {
@@ -111,7 +118,7 @@ func main() {
 		if err := controlServer.Start(); err != nil {
 			log.Fatalf("启动本机控制台失败：%v", err)
 		}
-		browserURL = "http://" + *controlAddress
+		browserURL = "http://" + controlServer.Address()
 
 		monitorContext, cancel := context.WithCancel(context.Background())
 		monitorCancel = cancel
@@ -120,6 +127,13 @@ func main() {
 			log.Printf("请在本机控制台 %s 中选择网卡并启用。", browserURL)
 		} else if err := teamServer.Start(); err != nil {
 			log.Printf("团队服务启动失败：%v", err)
+			rollbackContext, cancelRollback := context.WithTimeout(context.Background(), 45*time.Second)
+			if restoreErr := networkManager.Restore(rollbackContext); restoreErr != nil {
+				log.Printf("团队端口冲突后自动恢复网卡失败：%v", restoreErr)
+			} else {
+				log.Print("因团队端口不可用，网卡配置已自动回滚。请关闭占用程序或用 -listen 指定其他端口。")
+			}
+			cancelRollback()
 		} else {
 			log.Printf("团队局域网已启用：%s", "http://"+*listenAddress)
 		}
@@ -131,6 +145,7 @@ func main() {
 		if host, _, splitErr := net.SplitHostPort(*listenAddress); splitErr == nil && (host == "0.0.0.0" || host == "::" || host == "") {
 			log.Printf("警告：当前监听所有网卡。比赛环境请绑定团队专用网卡地址。")
 		}
+		browserURL = "http://" + teamServer.Address()
 	}
 
 	log.Printf("MiniChat %s 已启动：%s", version, browserURL)

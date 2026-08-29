@@ -46,7 +46,11 @@ else {
     }
 }
 
-if (@($snapshot.DnsAddresses).Count -gt 0) {
+if ([string]$snapshot.Dhcp -eq 'Enabled') {
+    # DHCP-provided DNS addresses must not be restored as static DNS entries.
+    Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ResetServerAddresses
+}
+elseif (@($snapshot.DnsAddresses).Count -gt 0) {
     Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @($snapshot.DnsAddresses)
 }
 else {

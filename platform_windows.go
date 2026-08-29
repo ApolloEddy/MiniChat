@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 var consoleControlCallback uintptr
@@ -96,4 +97,30 @@ func installCloseHandler(requestStop func(), shutdownComplete <-chan struct{}) f
 	return func() {
 		_, _, _ = setConsoleCtrlHandler.Call(consoleControlCallback, 0)
 	}
+}
+
+func replaceFile(source, destination string) error {
+	sourcePointer, err := syscall.UTF16PtrFromString(source)
+	if err != nil {
+		return err
+	}
+	destinationPointer, err := syscall.UTF16PtrFromString(destination)
+	if err != nil {
+		return err
+	}
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	moveFileEx := kernel32.NewProc("MoveFileExW")
+	// MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+	result, _, callErr := moveFileEx.Call(
+		uintptr(unsafe.Pointer(sourcePointer)),
+		uintptr(unsafe.Pointer(destinationPointer)),
+		uintptr(0x1|0x8),
+	)
+	if result == 0 {
+		if callErr != nil && callErr != syscall.Errno(0) {
+			return callErr
+		}
+		return errors.New("MoveFileExW 失败")
+	}
+	return nil
 }

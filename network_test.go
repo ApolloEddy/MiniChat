@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -95,5 +96,50 @@ func TestDecodePowerShellJSONWithBOM(t *testing.T) {
 	}
 	if !result["ok"] {
 		t.Fatal("JSON result was not decoded")
+	}
+}
+
+func TestConfigureRollsBackWhenSelfCheckFails(t *testing.T) {
+	dataDir := t.TempDir()
+	scriptsDir := t.TempDir()
+	for _, name := range []string{"Configure-Network.ps1", "Get-NetworkStatus.ps1", "Restore-Network.ps1"} {
+		if err := os.WriteFile(filepath.Join(scriptsDir, name), []byte("# test"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var callsMu sync.Mutex
+	var calls []string
+	runner := func(_ context.Context, script string, _ ...string) ([]byte, error) {
+		name := filepath.Base(script)
+		callsMu.Lock()
+		calls = append(calls, name)
+		callsMu.Unlock()
+		switch name {
+		case "Configure-Network.ps1":
+			return []byte(`{"Adapter":"以太网 2","Address":"10.66.0.1","BackupPath":"C:\\MiniChat\\backup.json"}`), nil
+		case "Get-NetworkStatus.ps1":
+			return nil, errors.New("diagnostic failed")
+		case "Restore-Network.ps1":
+			return []byte(`{"Restored":true}`), nil
+		default:
+			return nil, errors.New("unexpected script")
+		}
+	}
+	manager, err := newNetworkManager(dataDir, scriptsDir, "10.66.0.1", 8080, runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Configure(context.Background(), "以太网 2"); err == nil {
+		t.Fatal("configuration unexpectedly succeeded after failed self-check")
+	}
+	if manager.View().Active {
+		t.Fatal("network remained active after failed self-check")
+	}
+	callsMu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	callsMu.Unlock()
+	wantCalls := []string{"Configure-Network.ps1", "Get-NetworkStatus.ps1", "Restore-Network.ps1"}
+	if !reflect.DeepEqual(gotCalls, wantCalls) {
+		t.Fatalf("unexpected rollback calls: got %v want %v", gotCalls, wantCalls)
 	}
 }

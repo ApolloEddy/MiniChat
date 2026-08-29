@@ -41,6 +41,13 @@ function Assert-SafeAdapter {
         throw "该网卡已有默认网关，可能正在承担正常上网。为防止断网，脚本拒绝修改。"
     }
 
+    $configuredAddresses = @(Get-NetIPAddress -InterfaceIndex $Adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.PrefixOrigin -ne 'WellKnown' -and $_.IPAddress -notlike '169.254.*' })
+    if ($configuredAddresses.Count -gt 0) {
+        $addressList = @($configuredAddresses | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) -join '、'
+        throw "该网卡已有 IPv4 地址（$addressList），可能正在用于其他局域网。程序拒绝自动修改。"
+    }
+
     $conflictingRoutes = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '10.66.0.0/24' -ErrorAction SilentlyContinue |
         Where-Object { $_.InterfaceIndex -ne $Adapter.ifIndex })
     if ($conflictingRoutes.Count -gt 0) {
@@ -118,7 +125,7 @@ $addresses = @(Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily 
 
 $backupDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'data\network-backups'
 New-Item -ItemType Directory -Force -Path $backupDirectory | Out-Null
-$backupPath = Join-Path $backupDirectory ("{0}-{1}-{2}.json" -f $Role.ToLowerInvariant(), $adapter.ifIndex, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$backupPath = Join-Path $backupDirectory ("{0}-{1}-{2}.json" -f $Role.ToLowerInvariant(), $adapter.ifIndex, (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $firewallRuleName = "MiniChat-LAN-$($adapter.ifIndex)-TCP-$Port"
 
 $snapshot = [PSCustomObject]@{

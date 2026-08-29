@@ -41,7 +41,15 @@
 
   <template id="message-template">
     <article class="message">
-      <div class="meta"><strong class="user"></strong><time></time></div>
+      <div class="meta">
+        <strong class="user"></strong>
+        <span class="kind"></span>
+        <time></time>
+      </div>
+      <div class="chunk-meta">
+        <span>UID <code class="uid"></code></span>
+        <span>MID <code class="mid"></code></span>
+      </div>
       <pre class="text"></pre>
       <div class="file-card" hidden>
         <a class="file-link"></a>

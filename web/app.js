@@ -20,13 +20,62 @@ const networkRepairElement = document.querySelector('#network-repair');
 const networkRestoreElement = document.querySelector('#network-restore');
 const networkShutdownElement = document.querySelector('#network-shutdown');
 const seen = new Set();
+const pendingEvents = [];
 let adminAvailable = false;
 let adminBusy = false;
 let adminTimer = null;
+let lastMID = '';
+let syncingHistory = false;
+let resyncRequested = false;
 
-nicknameElement.value = localStorage.getItem('minichat.nickname') || '';
+function createUID() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+function readCookie(name) {
+  const prefix = `${name}=`;
+  for (const item of document.cookie.split(';')) {
+    const value = item.trim();
+    if (value.startsWith(prefix)) return decodeURIComponent(value.slice(prefix.length));
+  }
+  return '';
+}
+
+function writeCookie(name, value) {
+  document.cookie = `${name}=${encodeURIComponent(value)}; Max-Age=31536000; Path=/; SameSite=Strict`;
+}
+
+function loadUID() {
+  try {
+    const stored = localStorage.getItem('minichat.uid') || readCookie('minichat_uid');
+    if (/^[0-9a-f]{32}$/.test(stored)) {
+      writeCookie('minichat_uid', stored);
+      return stored;
+    }
+    const created = createUID();
+    localStorage.setItem('minichat.uid', created);
+    writeCookie('minichat_uid', created);
+    return created;
+  } catch (_) {
+    const stored = readCookie('minichat_uid');
+    if (/^[0-9a-f]{32}$/.test(stored)) return stored;
+    const created = createUID();
+    writeCookie('minichat_uid', created);
+    return created;
+  }
+}
+
+const clientUID = loadUID();
+
+let storedNickname = '';
+try { storedNickname = localStorage.getItem('minichat.nickname') || ''; } catch (_) { /* use cookie */ }
+nicknameElement.value = storedNickname || readCookie('minichat_nickname') || '';
+writeCookie('minichat_nickname', nicknameElement.value);
 nicknameElement.addEventListener('input', () => {
-  localStorage.setItem('minichat.nickname', nicknameElement.value);
+  try { localStorage.setItem('minichat.nickname', nicknameElement.value); } catch (_) { /* cookie remains available */ }
+  writeCookie('minichat_nickname', nicknameElement.value);
 });
 
 function setConnection(online) {
@@ -46,6 +95,18 @@ function formatSize(bytes) {
     if (value < 1024) break;
   }
   return `${value.toFixed(value < 10 ? 2 : 1)} ${unit}`;
+}
+
+function formatTimestamp(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (number, width = 2) => String(number).padStart(width, '0');
+  const offsetMinutes = -date.getTimezoneOffset();
+  const offsetSign = offsetMinutes >= 0 ? '+' : '-';
+  const absoluteOffset = Math.abs(offsetMinutes);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)} ` +
+    `UTC${offsetSign}${pad(Math.floor(absoluteOffset / 60))}:${pad(absoluteOffset % 60)}`;
 }
 
 async function copyText(value, button) {
@@ -72,16 +133,22 @@ async function copyText(value, button) {
 }
 
 function renderMessage(message) {
-  if (!message || seen.has(message.id)) return;
-  seen.add(message.id);
+  const mid = message?.mid || message?.id;
+  if (!message || !mid || seen.has(mid)) return;
+  seen.add(mid);
+  lastMID = mid;
   const nearBottom = messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight < 120;
   const node = template.content.firstElementChild.cloneNode(true);
-  node.dataset.id = message.id;
+  node.dataset.id = mid;
   node.querySelector('.user').textContent = message.user;
+  node.querySelector('.kind').textContent = message.kind === 'file' ? 'FILE' : 'TEXT';
+  node.querySelector('.uid').textContent = message.uid || 'legacy/unknown';
+  node.querySelector('.mid').textContent = mid;
   const time = new Date(message.createdAt);
   const timeElement = node.querySelector('time');
   timeElement.dateTime = message.createdAt;
-  timeElement.textContent = Number.isNaN(time.getTime()) ? '' : time.toLocaleString();
+  timeElement.textContent = formatTimestamp(message.createdAt);
+  if (!Number.isNaN(time.getTime())) timeElement.title = time.toISOString();
 
   const text = node.querySelector('.text');
   const fileCard = node.querySelector('.file-card');
@@ -103,27 +170,49 @@ function renderMessage(message) {
     copyButton.addEventListener('click', () => copyText(message.text, copyButton));
   }
   messagesElement.appendChild(node);
-  if (nearBottom || message.user === nicknameElement.value.trim()) {
+  if (nearBottom || message.uid === clientUID) {
     messagesElement.scrollTop = messagesElement.scrollHeight;
   }
 }
 
 async function fetchHistory() {
-  const response = await fetch('/api/messages', { cache: 'no-store' });
+  const cursor = lastMID ? `?after=${encodeURIComponent(lastMID)}` : '';
+  const response = await fetch(`/api/messages${cursor}`, { cache: 'no-store' });
   if (!response.ok) throw new Error('history failed');
   const messages = await response.json();
   messages.forEach(renderMessage);
   messagesElement.scrollTop = messagesElement.scrollHeight;
 }
 
+async function resyncHistory() {
+  if (syncingHistory) {
+    resyncRequested = true;
+    return;
+  }
+  syncingHistory = true;
+  try {
+    do {
+      resyncRequested = false;
+      await fetchHistory();
+      while (pendingEvents.length > 0) renderMessage(pendingEvents.shift());
+    } while (resyncRequested);
+    setConnection(true);
+  } catch (_) {
+    setConnection(false);
+  } finally {
+    syncingHistory = false;
+  }
+}
+
 function connectEvents() {
   const source = new EventSource('/api/events');
-  source.addEventListener('ready', async () => {
-    setConnection(true);
-    try { await fetchHistory(); } catch (_) { setConnection(false); }
-  });
+  source.addEventListener('ready', () => { resyncHistory(); });
   source.addEventListener('message', (event) => {
-    try { renderMessage(JSON.parse(event.data)); } catch (_) { /* wait for resync */ }
+    try {
+      const message = JSON.parse(event.data);
+      if (syncingHistory) pendingEvents.push(message);
+      else renderMessage(message);
+    } catch (_) { /* wait for resync */ }
   });
   source.onerror = () => setConnection(false);
 }
@@ -152,7 +241,7 @@ function renderAdmin(payload) {
     networkSummaryElement.classList.add('fault');
     networkTitleElement.textContent = '检测到网络异常';
   }
-  networkMessageElement.textContent = network.lastError || status.Message || status.message ||
+  networkMessageElement.textContent = payload.teamError || network.lastError || status.Message || status.message ||
     (network.active ? '正在等待下一次诊断。' : '选择团队专用有线网卡后启用。');
 
   const previous = networkAdapterElement.value;
@@ -165,6 +254,7 @@ function renderAdmin(payload) {
     for (const adapter of candidates) {
       const flags = [adapter.Status || adapter.status];
       if (adapter.IsUsb ?? adapter.isUsb) flags.push('USB');
+      if (adapter.HasConfiguredAddress ?? adapter.hasConfiguredAddress) flags.push('已有 IPv4');
       if (!(adapter.Safe ?? adapter.safe)) flags.push('不建议');
       const name = adapter.Name || adapter.name;
       const description = adapter.Description || adapter.description;
@@ -241,7 +331,7 @@ async function sendText() {
     const response = await fetch('/api/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user: nicknameElement.value, text })
+      body: JSON.stringify({ uid: clientUID, user: nicknameElement.value, text })
     });
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
@@ -259,6 +349,7 @@ async function sendText() {
 function uploadFile(file) {
   return new Promise((resolve, reject) => {
     const form = new FormData();
+    form.append('uid', clientUID);
     form.append('user', nicknameElement.value);
     form.append('file', file);
     const request = new XMLHttpRequest();
@@ -333,6 +424,5 @@ networkShutdownElement.addEventListener('click', async () => {
   } catch (_) { /* error is shown in the dialog */ }
 });
 
-fetchHistory().catch(() => setConnection(false));
 connectEvents();
 fetchAdminStatus();

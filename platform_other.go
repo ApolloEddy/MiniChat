@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 )
 
 func networkControlSupported() bool {
@@ -25,4 +26,8 @@ func relaunchElevated() error {
 
 func installCloseHandler(_ func(), _ <-chan struct{}) func() {
 	return func() {}
+}
+
+func replaceFile(source, destination string) error {
+	return os.Rename(source, destination)
 }

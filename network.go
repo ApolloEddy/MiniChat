@@ -14,16 +14,17 @@ import (
 )
 
 type AdapterCandidate struct {
-	Name              string `json:"Name"`
-	Description       string `json:"Description"`
-	InterfaceGUID     string `json:"InterfaceGuid"`
-	InterfaceIndex    int    `json:"InterfaceIndex"`
-	Status            string `json:"Status"`
-	LinkSpeed         string `json:"LinkSpeed"`
-	IsUSB             bool   `json:"IsUsb"`
-	HasDefaultGateway bool   `json:"HasDefaultGateway"`
-	Safe              bool   `json:"Safe"`
-	Score             int    `json:"Score"`
+	Name                 string `json:"Name"`
+	Description          string `json:"Description"`
+	InterfaceGUID        string `json:"InterfaceGuid"`
+	InterfaceIndex       int    `json:"InterfaceIndex"`
+	Status               string `json:"Status"`
+	LinkSpeed            string `json:"LinkSpeed"`
+	IsUSB                bool   `json:"IsUsb"`
+	HasDefaultGateway    bool   `json:"HasDefaultGateway"`
+	HasConfiguredAddress bool   `json:"HasConfiguredAddress"`
+	Safe                 bool   `json:"Safe"`
+	Score                int    `json:"Score"`
 }
 
 type NetworkStatus struct {
@@ -141,7 +142,9 @@ func (m *NetworkManager) RecoverPreviousSession(ctx context.Context) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("读取上次会话：%w", err)
+		message := fmt.Sprintf("读取上次会话失败：%v", err)
+		m.setLastError(message)
+		return errors.New(message)
 	}
 	if !session.Active || session.BackupPath == "" {
 		_ = os.Remove(m.sessionPath)
@@ -151,7 +154,11 @@ func (m *NetworkManager) RecoverPreviousSession(ctx context.Context) error {
 		m.setLastError("上次程序异常退出，自动恢复失败：" + err.Error())
 		return errors.New(m.View().LastError)
 	}
-	_ = os.Remove(m.sessionPath)
+	if err := os.Remove(m.sessionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		message := "旧网卡设置已恢复，但无法删除会话恢复点：" + err.Error()
+		m.setLastError(message)
+		return errors.New(message)
+	}
 	return nil
 }
 
@@ -253,7 +260,14 @@ func (m *NetworkManager) Configure(ctx context.Context, adapter string) error {
 		_ = m.restoreLocked(ctx)
 		return fmt.Errorf("保存恢复点：%w", err)
 	}
-	return m.refreshLocked(ctx)
+	if err := m.refreshLocked(ctx); err != nil {
+		refreshError := err
+		if restoreErr := m.restoreLocked(ctx); restoreErr != nil {
+			return fmt.Errorf("配置后的网络自检失败：%v；自动回滚也失败：%w", refreshError, restoreErr)
+		}
+		return fmt.Errorf("配置后的网络自检失败，网卡已自动回滚：%w", refreshError)
+	}
+	return nil
 }
 
 func (m *NetworkManager) Repair(ctx context.Context) error {
@@ -303,7 +317,11 @@ func (m *NetworkManager) restoreLocked(ctx context.Context) error {
 	m.lastError = ""
 	m.status = NetworkStatus{AdapterName: m.adapterName, Message: "已恢复该网卡启动前的设置。"}
 	m.mu.Unlock()
-	_ = os.Remove(m.sessionPath)
+	if err := os.Remove(m.sessionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		message := "网卡已恢复，但无法删除会话恢复点：" + err.Error()
+		m.setLastError(message)
+		return errors.New(message)
+	}
 	return nil
 }
 
@@ -339,6 +357,8 @@ func (m *NetworkManager) refreshLocked(ctx context.Context) error {
 }
 
 func (m *NetworkManager) SetAutoRepair(enabled bool) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 	m.mu.Lock()
 	m.autoRepair = enabled
 	config := networkConfig{AdapterName: m.adapterName, AutoRepair: enabled}
@@ -449,12 +469,5 @@ func writeJSONAtomic(path string, value any) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(temporaryPath, path); err == nil {
-		return nil
-	}
-	// Windows does not replace an existing file with os.Rename.
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return os.Rename(temporaryPath, path)
+	return replaceFile(temporaryPath, path)
 }

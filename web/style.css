@@ -63,9 +63,13 @@ header p { margin: .2rem 0 0; color: #687086; font-size: .85rem; }
   box-shadow: 0 3px 14px rgba(30, 44, 72, .045);
 }
 
-.meta { display: flex; align-items: baseline; gap: .7rem; margin-bottom: .48rem; }
+.meta { display: flex; align-items: baseline; gap: .7rem; margin-bottom: .32rem; }
 .meta strong { font-size: .94rem; }
 .meta time { color: #8991a3; font-size: .76rem; }
+.kind { border-radius: .35rem; padding: .08rem .32rem; color: #526079; background: #eef2f8; font: 600 .68rem/1.35 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.chunk-meta { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin-bottom: .58rem; color: #8991a3; font-size: .68rem; }
+.chunk-meta span { min-width: 0; }
+.chunk-meta code { color: #657085; overflow-wrap: anywhere; user-select: all; font-size: inherit; }
 .text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: .92rem/1.58 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .message-actions { position: absolute; top: .7rem; right: .7rem; }
 .copy { border: 0; border-radius: .5rem; padding: .35rem .55rem; color: #526079; background: #f0f3f8; cursor: pointer; font-size: .78rem; }
@@ -148,9 +152,10 @@ textarea:focus, input:focus { border-color: #4c6ef5; box-shadow: 0 0 0 3px rgba(
   body { background: radial-gradient(circle at 12% 10%, rgba(91, 120, 245, .15), transparent 28rem), #10141d; }
   .shell { background: rgba(20, 25, 36, .96); box-shadow: none; }
   header, .composer { border-color: #2c3444; }
-  header p, .status, .name-field, .upload-state, .file-size, .hash { color: #98a2b6; }
+  header p, .status, .name-field, .upload-state, .file-size, .hash, .chunk-meta, .chunk-meta code, .meta time { color: #98a2b6; }
   .messages { background: #151a25; }
   .message { background: #1c2230; border-color: #30394a; box-shadow: none; }
+  .kind { color: #bdc5d6; background: #2a3242; }
   .copy, .file-button span { color: #d5dae6; background: #2b3343; }
   .copy:hover { background: #364055; }
   .file-link { color: #91a7ff; }

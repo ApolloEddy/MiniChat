@@ -9,6 +9,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -179,5 +181,88 @@ func TestRejectOversizedText(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusRequestEntityTooLarge && response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unexpected status: %d", response.StatusCode)
+	}
+}
+
+func TestMessageChunkMetadataAndIncrementalHistory(t *testing.T) {
+	_, server := newTestHTTPServer(t, t.TempDir(), 1024*1024)
+	uid := "00112233445566778899aabbccddeeff"
+	body, err := json.Marshal(map[string]string{"uid": uid, "user": "队员A", "text": "first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.Post(server.URL+"/api/messages", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("unexpected status %d: %s", response.StatusCode, content)
+	}
+	if bytes.Contains(content, []byte(`"id"`)) || !bytes.Contains(content, []byte(`"mid"`)) {
+		t.Fatalf("message chunk did not expose MID correctly: %s", content)
+	}
+	var first Message
+	if err := json.Unmarshal(content, &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.UID != uid || len(first.ID) != 32 || first.CreatedAt.IsZero() {
+		t.Fatalf("incomplete message metadata: %#v", first)
+	}
+
+	second := sendText(t, server.URL, "队员B", "second")
+	incremental, err := http.Get(server.URL + "/api/messages?after=" + first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer incremental.Body.Close()
+	var messages []Message
+	if err := json.NewDecoder(incremental.Body).Decode(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 || messages[0].ID != second.ID {
+		t.Fatalf("unexpected incremental history: %#v", messages)
+	}
+}
+
+func TestLegacyIDHistoryStillLoads(t *testing.T) {
+	dataDir := t.TempDir()
+	legacy := `{"id":"00112233445566778899aabbccddeeff","kind":"text","user":"旧版","text":"保留","createdAt":"2026-08-29T12:00:00Z"}` + "\n"
+	if err := os.WriteFile(filepath.Join(dataDir, "messages.jsonl"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := NewChatServer(dataDir, 1024*1024, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.messages) != 1 || chat.messages[0].ID != "00112233445566778899aabbccddeeff" {
+		t.Fatalf("legacy history was not preserved: %#v", chat.messages)
+	}
+}
+
+func TestHistoryIsBoundedByBytesAndCompacted(t *testing.T) {
+	dataDir := t.TempDir()
+	chat, server := newTestHTTPServer(t, dataDir, 1024*1024)
+	chat.maxHistoryBytes = 32 * 1024
+	for index := 0; index < 140; index++ {
+		sendText(t, server.URL, "A", strings.Repeat("x", 1024))
+	}
+	chat.mu.RLock()
+	retained := len(chat.messages)
+	retainedBytes := chat.historyBytes
+	chat.mu.RUnlock()
+	if retained >= 140 || retainedBytes > chat.maxHistoryBytes+2048 {
+		t.Fatalf("history was not bounded: count=%d bytes=%d", retained, retainedBytes)
+	}
+	info, err := os.Stat(filepath.Join(dataDir, "messages.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > 128*1024 {
+		t.Fatalf("history file was not compacted: %d bytes", info.Size())
 	}
 }

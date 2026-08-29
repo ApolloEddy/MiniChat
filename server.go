@@ -25,9 +25,11 @@ import (
 )
 
 const maxTextBytes = 1024 * 1024
+const defaultMaxHistoryBytes = 64 * 1024 * 1024
 
 type Message struct {
-	ID        string    `json:"id"`
+	ID        string    `json:"mid"`
+	UID       string    `json:"uid,omitempty"`
 	Kind      string    `json:"kind"`
 	User      string    `json:"user"`
 	Text      string    `json:"text,omitempty"`
@@ -39,15 +41,24 @@ type Message struct {
 }
 
 type ChatServer struct {
-	dataDir     string
-	uploadsDir  string
-	historyPath string
-	maxUpload   int64
-	maxHistory  int
+	dataDir         string
+	uploadsDir      string
+	historyPath     string
+	maxUpload       int64
+	maxHistory      int
+	maxHistoryBytes int64
 
-	mu          sync.RWMutex
-	messages    []Message
-	subscribers map[chan []byte]struct{}
+	mu               sync.RWMutex
+	messages         []Message
+	historyBytes     int64
+	persistedRecords int
+	subscribers      map[chan serverEvent]struct{}
+	uploadSlots      chan struct{}
+}
+
+type serverEvent struct {
+	id      string
+	payload []byte
 }
 
 func NewChatServer(dataDir string, maxUpload int64, maxHistory int) (*ChatServer, error) {
@@ -64,12 +75,14 @@ func NewChatServer(dataDir string, maxUpload int64, maxHistory int) (*ChatServer
 	}
 
 	server := &ChatServer{
-		dataDir:     absDataDir,
-		uploadsDir:  uploadsDir,
-		historyPath: filepath.Join(absDataDir, "messages.jsonl"),
-		maxUpload:   maxUpload,
-		maxHistory:  maxHistory,
-		subscribers: make(map[chan []byte]struct{}),
+		dataDir:         absDataDir,
+		uploadsDir:      uploadsDir,
+		historyPath:     filepath.Join(absDataDir, "messages.jsonl"),
+		maxUpload:       maxUpload,
+		maxHistory:      maxHistory,
+		maxHistoryBytes: defaultMaxHistoryBytes,
+		subscribers:     make(map[chan serverEvent]struct{}),
+		uploadSlots:     make(chan struct{}, 8),
 	}
 	if err := server.loadHistory(); err != nil {
 		return nil, err
@@ -98,9 +111,26 @@ func (s *ChatServer) Handler(webRoot fs.FS) http.Handler {
 	})
 }
 
-func (s *ChatServer) handleMessageList(w http.ResponseWriter, _ *http.Request) {
+func (s *ChatServer) handleMessageList(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	messages := append([]Message(nil), s.messages...)
+	start := 0
+	after := strings.TrimSpace(r.URL.Query().Get("after"))
+	if after != "" {
+		found := false
+		for index := len(s.messages) - 1; index >= 0; index-- {
+			if s.messages[index].ID == after {
+				start = index + 1
+				found = true
+				break
+			}
+		}
+		// If the client's cursor has fallen out of retained history, return the
+		// complete retained window so the browser can resynchronise safely.
+		if !found {
+			start = 0
+		}
+	}
+	messages := append([]Message(nil), s.messages[start:]...)
 	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, messages)
 }
@@ -111,12 +141,18 @@ func (s *ChatServer) handleMessageCreate(w http.ResponseWriter, r *http.Request)
 	defer r.Body.Close()
 
 	var request struct {
+		UID  string `json:"uid"`
 		User string `json:"user"`
 		Text string `json:"text"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "文本不能超过 1 MiB")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "消息格式不正确")
 		return
 	}
@@ -135,6 +171,7 @@ func (s *ChatServer) handleMessageCreate(w http.ResponseWriter, r *http.Request)
 
 	message := Message{
 		ID:        newID(),
+		UID:       cleanUID(request.UID),
 		Kind:      "text",
 		User:      cleanNickname(request.User),
 		Text:      request.Text,
@@ -159,7 +196,7 @@ func (s *ChatServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	events := make(chan []byte, 128)
+	events := make(chan serverEvent, 128)
 	s.mu.Lock()
 	s.subscribers[events] = struct{}{}
 	s.mu.Unlock()
@@ -181,11 +218,11 @@ func (s *ChatServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case payload, open := <-events:
+		case event, open := <-events:
 			if !open {
 				return
 			}
-			if _, err := fmt.Fprintf(w, "event: message\ndata: %s\n\n", payload); err != nil {
+			if _, err := fmt.Fprintf(w, "id: %s\nevent: message\ndata: %s\n\n", event.id, event.payload); err != nil {
 				return
 			}
 			flusher.Flush()
@@ -199,6 +236,15 @@ func (s *ChatServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *ChatServer) handleFileUpload(w http.ResponseWriter, r *http.Request) {
+	select {
+	case s.uploadSlots <- struct{}{}:
+		defer func() { <-s.uploadSlots }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		writeError(w, http.StatusTooManyRequests, "同时上传的文件过多，请稍后重试")
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, s.maxUpload+1024*1024)
 	defer r.Body.Close()
 	reader, err := r.MultipartReader()
@@ -208,6 +254,7 @@ func (s *ChatServer) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var user string
+	var uid string
 	var originalName string
 	var tempPath string
 	var fileSize int64
@@ -229,6 +276,14 @@ func (s *ChatServer) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		}
 
 		switch part.FormName() {
+		case "uid":
+			content, readErr := io.ReadAll(io.LimitReader(part, 129))
+			_ = part.Close()
+			if readErr != nil || len(content) > 128 {
+				writeError(w, http.StatusBadRequest, "UID 格式不正确")
+				return
+			}
+			uid = string(content)
 		case "user":
 			content, readErr := io.ReadAll(io.LimitReader(part, 4097))
 			_ = part.Close()
@@ -260,6 +315,11 @@ func (s *ChatServer) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 			fileSize, err = io.Copy(io.MultiWriter(temp, hasher), io.LimitReader(part, s.maxUpload+1))
 			closeErr := temp.Close()
 			_ = part.Close()
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeError(w, http.StatusRequestEntityTooLarge, "文件超过大小限制")
+				return
+			}
 			if err != nil || closeErr != nil {
 				writeError(w, http.StatusInternalServerError, "保存文件失败")
 				return
@@ -290,6 +350,7 @@ func (s *ChatServer) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 
 	message := Message{
 		ID:        id,
+		UID:       cleanUID(uid),
 		Kind:      "file",
 		User:      cleanNickname(user),
 		FileName:  originalName,
@@ -372,12 +433,20 @@ func (s *ChatServer) appendMessage(message Message) error {
 	}
 
 	s.messages = append(s.messages, message)
-	if len(s.messages) > s.maxHistory {
-		s.messages = append([]Message(nil), s.messages[len(s.messages)-s.maxHistory:]...)
+	s.historyBytes += int64(len(payload) + 1)
+	s.persistedRecords++
+	s.trimHistoryLocked()
+	if s.persistedRecords > s.compactionThreshold() {
+		if compactErr := s.compactHistoryLocked(); compactErr != nil {
+			// The just-appended message is already durable in the original JSONL.
+			// Compaction failure must not turn a successful send into a false error.
+			log.Printf("压缩历史记录失败，将稍后重试：%v", compactErr)
+		}
 	}
+	event := serverEvent{id: message.ID, payload: payload}
 	for subscriber := range s.subscribers {
 		select {
-		case subscriber <- payload:
+		case subscriber <- event:
 		default:
 			close(subscriber)
 			delete(s.subscribers, subscriber)
@@ -408,13 +477,96 @@ func (s *ChatServer) loadHistory() error {
 		if message.ID == "" || (message.Kind != "text" && message.Kind != "file") {
 			continue
 		}
-		s.messages = append(s.messages, message)
-		if len(s.messages) > s.maxHistory {
-			s.messages = append([]Message(nil), s.messages[len(s.messages)-s.maxHistory:]...)
+		payload, marshalErr := json.Marshal(message)
+		if marshalErr != nil {
+			continue
 		}
+		s.messages = append(s.messages, message)
+		s.historyBytes += int64(len(payload) + 1)
+		s.persistedRecords++
+		s.trimHistoryLocked()
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("读取历史记录：%w", err)
+	}
+	if s.persistedRecords > s.compactionThreshold() {
+		if err := s.compactHistoryLocked(); err != nil {
+			log.Printf("启动时压缩历史记录失败：%v", err)
+		}
+	}
+	return nil
+}
+
+func (s *ChatServer) trimHistoryLocked() {
+	for len(s.messages) > 1 && (len(s.messages) > s.maxHistory || s.historyBytes > s.maxHistoryBytes) {
+		removed := s.messages[0]
+		payload, _ := json.Marshal(removed)
+		s.historyBytes -= int64(len(payload) + 1)
+		s.messages[0] = Message{}
+		s.messages = s.messages[1:]
+		if removed.Kind == "file" && removed.ID != "" {
+			if err := os.Remove(filepath.Join(s.uploadsDir, removed.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("清理过期文件 %s 失败：%v", removed.ID, err)
+			}
+		}
+	}
+}
+
+func (s *ChatServer) compactionThreshold() int {
+	retained := len(s.messages)
+	extra := retained / 4
+	if extra < 64 {
+		extra = 64
+	}
+	return retained + extra
+}
+
+func (s *ChatServer) compactHistoryLocked() error {
+	temporary, err := os.CreateTemp(s.dataDir, ".messages-*.tmp")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	if err := temporary.Chmod(0600); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	encoder := json.NewEncoder(temporary)
+	for _, message := range s.messages {
+		if err := encoder.Encode(message); err != nil {
+			_ = temporary.Close()
+			return err
+		}
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := replaceFile(temporaryPath, s.historyPath); err != nil {
+		return err
+	}
+	s.persistedRecords = len(s.messages)
+	return nil
+}
+
+// UnmarshalJSON accepts the old "id" field so existing MiniChat history files
+// survive the transition to the explicit Message Chunk field name "mid".
+func (m *Message) UnmarshalJSON(data []byte) error {
+	type MessageAlias Message
+	var decoded struct {
+		MessageAlias
+		LegacyID string `json:"id"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*m = Message(decoded.MessageAlias)
+	if m.ID == "" {
+		m.ID = decoded.LegacyID
 	}
 	return nil
 }
@@ -438,6 +590,16 @@ func cleanNickname(input string) string {
 		return "匿名"
 	}
 	return result
+}
+
+func cleanUID(input string) string {
+	input = strings.ToLower(strings.TrimSpace(input))
+	if len(input) == 32 {
+		if _, err := hex.DecodeString(input); err == nil {
+			return input
+		}
+	}
+	return newID()
 }
 
 func cleanFilename(input string) string {
