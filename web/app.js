@@ -101,6 +101,17 @@ function formatTimestamp(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
   const pad = (number, width = 2) => String(number).padStart(width, '0');
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return sameDay ? clock : `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}`;
+}
+
+function formatExactTimestamp(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (number, width = 2) => String(number).padStart(width, '0');
   const offsetMinutes = -date.getTimezoneOffset();
   const offsetSign = offsetMinutes >= 0 ? '+' : '-';
   const absoluteOffset = Math.abs(offsetMinutes);
@@ -140,10 +151,12 @@ function renderMessage(message) {
   const nearBottom = messagesElement.scrollHeight - messagesElement.scrollTop - messagesElement.clientHeight < 120;
   const node = template.content.firstElementChild.cloneNode(true);
   node.dataset.id = mid;
+  node.classList.toggle('mine', message.uid === clientUID);
   node.querySelector('.user').textContent = message.user;
-  node.querySelector('.kind').textContent = message.kind === 'file' ? 'FILE' : 'TEXT';
-  node.querySelector('.uid').textContent = message.uid || 'legacy/unknown';
+  node.querySelector('.uid').textContent = message.uid || '—';
   node.querySelector('.mid').textContent = mid;
+  node.querySelector('.sender-ip').textContent = message.senderIp || '—';
+  node.querySelector('.exact-time').textContent = formatExactTimestamp(message.createdAt);
   const time = new Date(message.createdAt);
   const timeElement = node.querySelector('time');
   timeElement.dateTime = message.createdAt;
@@ -153,6 +166,12 @@ function renderMessage(message) {
   const text = node.querySelector('.text');
   const fileCard = node.querySelector('.file-card');
   const copyButton = node.querySelector('.copy');
+  const detailsButton = node.querySelector('.details-toggle');
+  const details = node.querySelector('.message-details');
+  detailsButton.addEventListener('click', () => {
+    details.hidden = !details.hidden;
+    detailsButton.setAttribute('aria-expanded', String(!details.hidden));
+  });
   if (message.kind === 'file') {
     text.hidden = true;
     fileCard.hidden = false;
@@ -233,16 +252,16 @@ function renderAdmin(payload) {
   networkSummaryElement.className = 'network-summary';
   if (!network.active) {
     networkSummaryElement.classList.add('waiting');
-    networkTitleElement.textContent = '团队网络未启用';
+    networkTitleElement.textContent = '等待启用';
   } else if (status.healthy && payload.teamRunning) {
     networkSummaryElement.classList.add('healthy');
-    networkTitleElement.textContent = '双网卡路径正常';
+    networkTitleElement.textContent = '连接正常';
   } else {
     networkSummaryElement.classList.add('fault');
-    networkTitleElement.textContent = '检测到网络异常';
+    networkTitleElement.textContent = '需要处理';
   }
-  networkMessageElement.textContent = payload.teamError || network.lastError || status.Message || status.message ||
-    (network.active ? '正在等待下一次诊断。' : '选择团队专用有线网卡后启用。');
+  networkMessageElement.textContent = payload.teamError || network.lastError ||
+    (!network.active ? '选择网卡后启用。' : '');
 
   const previous = networkAdapterElement.value;
   networkAdapterElement.replaceChildren();
@@ -252,30 +271,31 @@ function renderAdmin(payload) {
     networkAdapterElement.add(option);
   } else {
     for (const adapter of candidates) {
-      const flags = [adapter.Status || adapter.status];
+      const flags = [];
       if (adapter.IsUsb ?? adapter.isUsb) flags.push('USB');
-      if (adapter.HasConfiguredAddress ?? adapter.hasConfiguredAddress) flags.push('已有 IPv4');
-      if (!(adapter.Safe ?? adapter.safe)) flags.push('不建议');
+      if (!(adapter.Safe ?? adapter.safe)) flags.push('不可用');
       const name = adapter.Name || adapter.name;
-      const description = adapter.Description || adapter.description;
-      networkAdapterElement.add(new Option(`${name} · ${description} · ${flags.join(' / ')}`, name));
+      const label = flags.length > 0 ? `${name} · ${flags.join(' / ')}` : name;
+      const option = new Option(label, name);
+      option.disabled = !(adapter.Safe ?? adapter.safe);
+      networkAdapterElement.add(option);
     }
   }
   networkAdapterElement.value = network.adapterName || previous;
   if (!networkAdapterElement.value && candidates.length > 0) networkAdapterElement.selectedIndex = 0;
 
-  setDiagnostic('external', status.ExternalDefaultGatewayFound ?? status.externalDefaultGatewayFound, 'Wi-Fi 保留', '未检测到');
-  setDiagnostic('address', status.AddressConfigured ?? status.addressConfigured, '已配置', '未配置');
-  setDiagnostic('gateway', status.TeamDefaultGatewayEmpty ?? status.teamDefaultGatewayEmpty, '保持为空', '存在冲突');
-  setDiagnostic('route', status.DirectRouteConfigured ?? status.directRouteConfigured, '已建立', '缺失');
-  setDiagnostic('firewall', status.FirewallReady ?? status.firewallReady, '已限制专网', '缺失');
+  setDiagnostic('external', status.ExternalDefaultGatewayFound ?? status.externalDefaultGatewayFound);
+  setDiagnostic('address', status.AddressConfigured ?? status.addressConfigured);
+  setDiagnostic('gateway', status.TeamDefaultGatewayEmpty ?? status.teamDefaultGatewayEmpty);
+  setDiagnostic('route', status.DirectRouteConfigured ?? status.directRouteConfigured);
+  setDiagnostic('firewall', status.FirewallReady ?? status.firewallReady);
   const isolated = (status.ForwardingDisabled ?? status.forwardingDisabled) &&
     (status.BridgeDisabled ?? status.bridgeDisabled) &&
     (status.IcsDisabled ?? status.icsDisabled);
-  setDiagnostic('isolation', isolated, '全部关闭', '存在风险');
+  setDiagnostic('isolation', isolated);
 
   autoRepairElement.checked = network.autoRepair;
-  networkEnableElement.textContent = network.active ? '重新应用配置' : '启用团队网络';
+  networkEnableElement.textContent = network.active ? '重新启用' : '启用';
   networkRepairElement.disabled = !network.active || !(status.CanRepair ?? status.canRepair) || adminBusy;
   networkRestoreElement.disabled = !network.active || adminBusy;
   networkEnableElement.disabled = !networkAdapterElement.value || adminBusy;
@@ -294,7 +314,7 @@ async function fetchAdminStatus() {
   } catch (_) {
     if (adminAvailable) {
       networkErrorElement.hidden = false;
-      networkErrorElement.textContent = '本机控制服务暂时不可用。';
+      networkErrorElement.textContent = '暂时无法连接。';
     }
   }
 }
@@ -416,11 +436,11 @@ autoRepairElement.addEventListener('change', () => runAdminAction('/api/admin/au
   enabled: autoRepairElement.checked
 }).catch(() => {}));
 networkShutdownElement.addEventListener('click', async () => {
-  if (!confirm('安全退出 MiniChat，并恢复团队网卡的原始设置？')) return;
+  if (!confirm('退出 MiniChat？')) return;
   try {
     await runAdminAction('/api/admin/shutdown');
-    networkTitleElement.textContent = '正在安全退出';
-    networkMessageElement.textContent = '程序正在恢复网卡，完成后本页面会断开。';
+    networkTitleElement.textContent = '正在退出';
+    networkMessageElement.textContent = '';
   } catch (_) { /* error is shown in the dialog */ }
 });
 

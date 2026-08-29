@@ -143,7 +143,7 @@ func main() {
 			log.Fatalf("无法监听 %s：%v", *listenAddress, err)
 		}
 		if host, _, splitErr := net.SplitHostPort(*listenAddress); splitErr == nil && (host == "0.0.0.0" || host == "::" || host == "") {
-			log.Printf("警告：当前监听所有网卡。比赛环境请绑定团队专用网卡地址。")
+			log.Printf("警告：当前监听所有网卡。建议绑定指定的局域网地址。")
 		}
 		browserURL = "http://" + teamServer.Address()
 	}

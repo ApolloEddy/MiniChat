@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -37,6 +38,7 @@ type Message struct {
 	FileURL   string    `json:"fileUrl,omitempty"`
 	FileSize  int64     `json:"fileSize,omitempty"`
 	SHA256    string    `json:"sha256,omitempty"`
+	SenderIP  string    `json:"senderIp,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
@@ -175,6 +177,7 @@ func (s *ChatServer) handleMessageCreate(w http.ResponseWriter, r *http.Request)
 		Kind:      "text",
 		User:      cleanNickname(request.User),
 		Text:      request.Text,
+		SenderIP:  remoteIP(r),
 		CreatedAt: time.Now().UTC(),
 	}
 	if err := s.appendMessage(message); err != nil {
@@ -357,6 +360,7 @@ func (s *ChatServer) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		FileURL:   "/api/files/" + id,
 		FileSize:  fileSize,
 		SHA256:    digest,
+		SenderIP:  remoteIP(r),
 		CreatedAt: time.Now().UTC(),
 	}
 	if err := s.appendMessage(message); err != nil {
@@ -621,6 +625,14 @@ func cleanFilename(input string) string {
 		return ""
 	}
 	return result
+}
+
+func remoteIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }
 
 func ensureJSONEnds(decoder *json.Decoder) error {

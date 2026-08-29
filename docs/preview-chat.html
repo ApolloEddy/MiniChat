@@ -3,63 +3,52 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>MiniChat 聊天界面教程</title>
+  <title>MiniChat</title>
   <link rel="stylesheet" href="../web/style.css">
   <style>
-    .tutorial-badge { display:inline-grid; place-items:center; width:1.35rem; height:1.35rem; margin-right:.35rem; border-radius:50%; color:#fff; background:#e8590c; box-shadow:0 2px 7px rgba(232,89,12,.3); font:700 .76rem/1 "Segoe UI",sans-serif; vertical-align:middle; }
-    .message.demo-highlight { border-color:#bac8ff; box-shadow:0 0 0 3px rgba(76,110,245,.08); }
-    .message-actions { display:flex; align-items:center; gap:.35rem; }
-    .actions .tutorial-badge { margin-left:.25rem; }
-    .file-button { display:flex; align-items:center; }
-    .file-button .tutorial-badge { display:inline-grid; width:1.35rem; height:1.35rem; padding:0; color:#fff; background:#e8590c; }
-    @media (max-width:680px) { .tutorial-badge { width:1.2rem; height:1.2rem; font-size:.68rem; } }
+    body { min-height: 0; }
+    .shell { width: 980px; min-height: 0; grid-template-rows: auto auto auto; box-shadow: none; }
+    .messages { overflow: visible; padding-bottom: 1rem; }
+    .composer { padding-bottom: 1rem; }
   </style>
 </head>
 <body>
   <main class="shell">
     <header>
-      <div><h1>MiniChat</h1><p>团队局域网交换板</p></div>
+      <h1>MiniChat</h1>
       <div class="header-actions">
-        <button class="network-open" type="button"><span class="tutorial-badge">6</span>网络诊断</button>
+        <button class="network-open" type="button">连接设置</button>
         <div class="status online"><span></span>已连接</div>
       </div>
     </header>
-
     <section class="messages">
-      <article class="message demo-highlight">
-        <div class="meta"><strong class="user">主机</strong><span class="kind">FILE</span><time>2026-08-29 14:18:05.271 UTC+08:00</time></div>
-        <div class="chunk-meta"><span>UID <code>00112233445566778899aabbccddeeff</code></span><span>MID <code>72b77f341e62461b9d7710c4944ce75e</code></span></div>
+      <article class="message mine">
+        <div class="meta"><strong class="user">主机</strong><time>14:18</time></div>
         <div class="file-card">
           <a class="file-link">result-hashes.txt</a><span class="file-size">18.4 KiB</span>
           <code class="hash">SHA-256&nbsp; b1d8c942df5bb8f88d3c89bfb96f30a62c9bbac26668d1840a11fe7689cf12f4</code>
         </div>
-        <div class="message-actions"><span class="tutorial-badge">3</span><button class="copy" type="button">复制哈希</button></div>
+        <div class="message-actions"><button class="copy">复制哈希</button><button class="details-toggle">···</button></div>
       </article>
-
       <article class="message">
-        <div class="meta"><strong class="user">队员 A</strong><span class="kind">TEXT</span><time>2026-08-29 14:18:16.904 UTC+08:00</time></div>
-        <div class="chunk-meta"><span>UID <code>11002200330044005500660077008800</code></span><span>MID <code>f50a9bcac43a4020ab68bcbf5090960d</code></span></div>
-        <pre class="text">MD5: 7d793037a0760186574b0282f2f435e7&#10;SHA1: 2aae6c35c94fcfb415dbe95f408b9ce91ee846ed&#10;初步判断：两条记录可能属于同一批镜像文件。</pre>
-        <div class="message-actions"><button class="copy" type="button">复制</button></div>
+        <div class="meta"><strong class="user">队员 A</strong><time>14:19</time></div>
+        <pre class="text">MD5: 7d793037a0760186574b0282f2f435e7
+SHA1: 2aae6c35c94fcfb415dbe95f408b9ce91ee846ed
+两条记录可能属于同一批文件。</pre>
+        <div class="message-actions"><button class="copy">复制</button><button class="details-toggle">···</button></div>
       </article>
-
       <article class="message">
-        <div class="meta"><strong class="user">队员 B</strong><span class="kind">TEXT</span><time>2026-08-29 14:18:33.115 UTC+08:00</time></div>
-        <div class="chunk-meta"><span>UID <code>99887766554433221100ffeeddccbbaa</code></span><span>MID <code>3aac8e22eef9449d84f25a810110bb02</code></span></div>
-        <pre class="text"><span class="tutorial-badge">2</span>已核对，提交材料中的哈希值一致。</pre>
-        <div class="message-actions"><button class="copy" type="button">复制</button></div>
+        <div class="meta"><strong class="user">队员 B</strong><time>14:20</time></div>
+        <pre class="text">已核对，哈希值一致。</pre>
+        <div class="message-actions"><button class="copy">复制</button><button class="details-toggle">···</button></div>
       </article>
     </section>
-
     <section class="composer">
-      <label class="name-field"><span class="tutorial-badge">1</span><span>昵称</span><input value="主机" readonly></label>
-      <textarea rows="3" readonly>粘贴哈希、链接或文字；Enter 发送，Shift+Enter 换行</textarea>
-      <div class="actions">
-        <label class="file-button"><span class="tutorial-badge">4</span><span>选择文件</span></label>
-        <span class="upload-state">文件会在上传时计算 SHA-256</span>
-        <span class="tutorial-badge">5</span><button type="button">发送</button>
-      </div>
+      <label class="name-field"><span>昵称</span><input value="主机" readonly></label>
+      <textarea rows="3" readonly placeholder="输入消息…"></textarea>
+      <div class="actions"><label class="file-button"><span>文件</span></label><span class="upload-state"></span><button>发送</button></div>
     </section>
   </main>
 </body>
 </html>
+
