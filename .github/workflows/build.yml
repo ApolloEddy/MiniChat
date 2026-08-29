@@ -57,7 +57,7 @@ jobs:
         shell: pwsh
         run: |
           $dataDirectory = Join-Path $env:RUNNER_TEMP 'minichat-smoke-data'
-          $process = Start-Process -FilePath .\dist\MiniChat.exe -ArgumentList '-listen', '127.0.0.2:18080', '-open=false', '-data', $dataDirectory -PassThru
+          $process = Start-Process -FilePath .\dist\MiniChat.exe -ArgumentList '-network=false', '-listen', '127.0.0.2:18080', '-open=false', '-data', $dataDirectory -PassThru
           try {
             $healthy = $false
             for ($attempt = 0; $attempt -lt 20; $attempt++) {

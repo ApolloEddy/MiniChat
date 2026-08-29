@@ -14,7 +14,10 @@
         <h1>MiniChat</h1>
         <p>团队局域网交换板</p>
       </div>
-      <div id="status" class="status offline"><span></span>正在连接</div>
+      <div class="header-actions">
+        <button id="network-open" class="network-open" type="button" hidden>网络诊断</button>
+        <div id="status" class="status offline"><span></span>正在连接</div>
+      </div>
     </header>
 
     <section id="messages" class="messages" aria-live="polite"></section>
@@ -50,6 +53,48 @@
       </div>
     </article>
   </template>
+
+  <dialog id="network-dialog" class="network-dialog">
+    <div class="dialog-heading">
+      <div>
+        <h2>网络诊断</h2>
+        <p>只管理团队专用有线网卡，不修改主办方 Wi-Fi。</p>
+      </div>
+      <button id="network-close" class="icon-button" type="button" aria-label="关闭">×</button>
+    </div>
+
+    <section id="network-summary" class="network-summary waiting">
+      <span class="summary-dot"></span>
+      <div><strong id="network-title">正在读取网络状态</strong><p id="network-message"></p></div>
+    </section>
+
+    <label class="adapter-field">
+      <span>团队有线网卡</span>
+      <select id="network-adapter"></select>
+    </label>
+
+    <section class="diagnostic-grid">
+      <div data-check="external"><span>主办方默认出口</span><strong>—</strong></div>
+      <div data-check="address"><span>团队地址 10.66.0.1</span><strong>—</strong></div>
+      <div data-check="gateway"><span>团队网卡无网关</span><strong>—</strong></div>
+      <div data-check="route"><span>团队直连路由</span><strong>—</strong></div>
+      <div data-check="firewall"><span>防火墙入站规则</span><strong>—</strong></div>
+      <div data-check="isolation"><span>桥接 / 共享 / 转发</span><strong>—</strong></div>
+    </section>
+
+    <label class="switch-row">
+      <span><strong>自动修复</strong><small>仅修复团队网卡地址、路由和防火墙</small></span>
+      <input id="auto-repair" type="checkbox">
+    </label>
+
+    <p id="network-error" class="network-error" hidden></p>
+    <div class="network-actions">
+      <button id="network-enable" type="button">启用团队网络</button>
+      <button id="network-repair" type="button">立即修复</button>
+      <button id="network-restore" class="secondary" type="button">恢复原设置</button>
+      <button id="network-shutdown" class="danger" type="button">安全退出</button>
+    </div>
+  </dialog>
 
   <script src="/app.js" defer></script>
 </body>

@@ -13,10 +13,14 @@ param(
     [string]$Address,
 
     [ValidateRange(1, 65535)]
-    [int]$Port = 8080
+    [int]$Port = 8080,
+
+    [switch]$Json
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding = [Console]::OutputEncoding
 
 function Assert-SafeAdapter {
     param($Adapter, $IPInterface)
@@ -60,7 +64,7 @@ function Assert-SafeAdapter {
     }
     catch {
         if ($_.Exception.Message -like '*ICS*') { throw }
-        Write-Warning "无法检查 ICS 状态：$($_.Exception.Message)"
+        throw "无法确认 ICS 状态，脚本为避免误配置已停止：$($_.Exception.Message)"
     }
 }
 
@@ -169,10 +173,16 @@ catch {
     throw $configurationError
 }
 
-[PSCustomObject]@{
+$result = [PSCustomObject]@{
     Role       = $Role
     Adapter    = $adapter.Name
     Address    = $Address
     BackupPath = $backupPath
     ChatURL    = "http://10.66.0.1:$Port"
+}
+if ($Json) {
+    $result | ConvertTo-Json -Compress
+}
+else {
+    $result
 }

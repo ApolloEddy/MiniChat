@@ -4,10 +4,14 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $true)]
-    [string]$BackupPath
+    [string]$BackupPath,
+
+    [switch]$Json
 )
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding = [Console]::OutputEncoding
 $resolvedBackup = (Resolve-Path -LiteralPath $BackupPath).Path
 $snapshot = Get-Content -LiteralPath $resolvedBackup -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($snapshot.SchemaVersion -ne 1) {
@@ -56,4 +60,15 @@ if (-not [string]::IsNullOrWhiteSpace([string]$snapshot.ProfileCategory)) {
     }
 }
 
-Write-Host "已恢复网卡 '$($adapter.Name)'。备份文件仍保留在：$resolvedBackup"
+$result = [PSCustomObject]@{
+    Restored   = $true
+    Adapter    = $adapter.Name
+    BackupPath = $resolvedBackup
+}
+if ($Json) {
+    $result | ConvertTo-Json -Compress
+}
+else {
+    Write-Host "已恢复网卡 '$($adapter.Name)'。备份文件仍保留在：$resolvedBackup"
+    $result
+}

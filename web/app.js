@@ -6,7 +6,23 @@ const sendElement = document.querySelector('#send');
 const statusElement = document.querySelector('#status');
 const uploadStateElement = document.querySelector('#upload-state');
 const template = document.querySelector('#message-template');
+const networkOpenElement = document.querySelector('#network-open');
+const networkDialogElement = document.querySelector('#network-dialog');
+const networkCloseElement = document.querySelector('#network-close');
+const networkSummaryElement = document.querySelector('#network-summary');
+const networkTitleElement = document.querySelector('#network-title');
+const networkMessageElement = document.querySelector('#network-message');
+const networkAdapterElement = document.querySelector('#network-adapter');
+const autoRepairElement = document.querySelector('#auto-repair');
+const networkErrorElement = document.querySelector('#network-error');
+const networkEnableElement = document.querySelector('#network-enable');
+const networkRepairElement = document.querySelector('#network-repair');
+const networkRestoreElement = document.querySelector('#network-restore');
+const networkShutdownElement = document.querySelector('#network-shutdown');
 const seen = new Set();
+let adminAvailable = false;
+let adminBusy = false;
+let adminTimer = null;
 
 nicknameElement.value = localStorage.getItem('minichat.nickname') || '';
 nicknameElement.addEventListener('input', () => {
@@ -112,6 +128,111 @@ function connectEvents() {
   source.onerror = () => setConnection(false);
 }
 
+function setDiagnostic(name, ok, goodText = '正常', badText = '异常') {
+  const row = document.querySelector(`[data-check="${name}"]`);
+  row.classList.toggle('good', Boolean(ok));
+  row.classList.toggle('bad', !ok);
+  row.querySelector('strong').textContent = ok ? goodText : badText;
+}
+
+function renderAdmin(payload) {
+  const network = payload.network;
+  const status = network.status || {};
+  networkOpenElement.hidden = false;
+  adminAvailable = true;
+
+  networkSummaryElement.className = 'network-summary';
+  if (!network.active) {
+    networkSummaryElement.classList.add('waiting');
+    networkTitleElement.textContent = '团队网络未启用';
+  } else if (status.healthy && payload.teamRunning) {
+    networkSummaryElement.classList.add('healthy');
+    networkTitleElement.textContent = '双网卡路径正常';
+  } else {
+    networkSummaryElement.classList.add('fault');
+    networkTitleElement.textContent = '检测到网络异常';
+  }
+  networkMessageElement.textContent = network.lastError || status.Message || status.message ||
+    (network.active ? '正在等待下一次诊断。' : '选择团队专用有线网卡后启用。');
+
+  const previous = networkAdapterElement.value;
+  networkAdapterElement.replaceChildren();
+  const candidates = network.candidates || [];
+  if (candidates.length === 0) {
+    const option = new Option('未发现物理有线网卡', '');
+    networkAdapterElement.add(option);
+  } else {
+    for (const adapter of candidates) {
+      const flags = [adapter.Status || adapter.status];
+      if (adapter.IsUsb ?? adapter.isUsb) flags.push('USB');
+      if (!(adapter.Safe ?? adapter.safe)) flags.push('不建议');
+      const name = adapter.Name || adapter.name;
+      const description = adapter.Description || adapter.description;
+      networkAdapterElement.add(new Option(`${name} · ${description} · ${flags.join(' / ')}`, name));
+    }
+  }
+  networkAdapterElement.value = network.adapterName || previous;
+  if (!networkAdapterElement.value && candidates.length > 0) networkAdapterElement.selectedIndex = 0;
+
+  setDiagnostic('external', status.ExternalDefaultGatewayFound ?? status.externalDefaultGatewayFound, 'Wi-Fi 保留', '未检测到');
+  setDiagnostic('address', status.AddressConfigured ?? status.addressConfigured, '已配置', '未配置');
+  setDiagnostic('gateway', status.TeamDefaultGatewayEmpty ?? status.teamDefaultGatewayEmpty, '保持为空', '存在冲突');
+  setDiagnostic('route', status.DirectRouteConfigured ?? status.directRouteConfigured, '已建立', '缺失');
+  setDiagnostic('firewall', status.FirewallReady ?? status.firewallReady, '已限制专网', '缺失');
+  const isolated = (status.ForwardingDisabled ?? status.forwardingDisabled) &&
+    (status.BridgeDisabled ?? status.bridgeDisabled) &&
+    (status.IcsDisabled ?? status.icsDisabled);
+  setDiagnostic('isolation', isolated, '全部关闭', '存在风险');
+
+  autoRepairElement.checked = network.autoRepair;
+  networkEnableElement.textContent = network.active ? '重新应用配置' : '启用团队网络';
+  networkRepairElement.disabled = !network.active || !(status.CanRepair ?? status.canRepair) || adminBusy;
+  networkRestoreElement.disabled = !network.active || adminBusy;
+  networkEnableElement.disabled = !networkAdapterElement.value || adminBusy;
+  networkAdapterElement.disabled = adminBusy;
+  autoRepairElement.disabled = adminBusy;
+  networkErrorElement.hidden = !network.lastError;
+  networkErrorElement.textContent = network.lastError || '';
+}
+
+async function fetchAdminStatus() {
+  try {
+    const response = await fetch('/api/admin/status', { cache: 'no-store' });
+    if (!response.ok) return;
+    renderAdmin(await response.json());
+    if (!adminTimer) adminTimer = setInterval(fetchAdminStatus, 5000);
+  } catch (_) {
+    if (adminAvailable) {
+      networkErrorElement.hidden = false;
+      networkErrorElement.textContent = '本机控制服务暂时不可用。';
+    }
+  }
+}
+
+async function runAdminAction(path, body = {}) {
+  adminBusy = true;
+  networkErrorElement.hidden = true;
+  for (const button of document.querySelectorAll('.network-actions button')) button.disabled = true;
+  try {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.detail || `操作失败（${response.status}）`);
+    if (payload.network) renderAdmin(payload);
+    return payload;
+  } catch (error) {
+    networkErrorElement.hidden = false;
+    networkErrorElement.textContent = error.message;
+    throw error;
+  } finally {
+    adminBusy = false;
+    fetchAdminStatus();
+  }
+}
+
 async function sendText() {
   const text = textElement.value;
   if (!text.trim()) return;
@@ -183,5 +304,35 @@ fileElement.addEventListener('change', async () => {
   }
 });
 
+networkOpenElement.addEventListener('click', () => {
+  networkDialogElement.showModal();
+  fetchAdminStatus();
+});
+networkCloseElement.addEventListener('click', () => networkDialogElement.close());
+networkDialogElement.addEventListener('click', (event) => {
+  if (event.target === networkDialogElement) networkDialogElement.close();
+});
+networkEnableElement.addEventListener('click', () => runAdminAction('/api/admin/configure', {
+  adapter: networkAdapterElement.value
+}).catch(() => {}));
+networkRepairElement.addEventListener('click', () => runAdminAction('/api/admin/repair').catch(() => {}));
+networkRestoreElement.addEventListener('click', () => {
+  if (confirm('恢复该网卡启动前的设置？队友将立即断开。')) {
+    runAdminAction('/api/admin/restore').catch(() => {});
+  }
+});
+autoRepairElement.addEventListener('change', () => runAdminAction('/api/admin/auto-repair', {
+  enabled: autoRepairElement.checked
+}).catch(() => {}));
+networkShutdownElement.addEventListener('click', async () => {
+  if (!confirm('安全退出 MiniChat，并恢复团队网卡的原始设置？')) return;
+  try {
+    await runAdminAction('/api/admin/shutdown');
+    networkTitleElement.textContent = '正在安全退出';
+    networkMessageElement.textContent = '程序正在恢复网卡，完成后本页面会断开。';
+  } catch (_) { /* error is shown in the dialog */ }
+});
+
 fetchHistory().catch(() => setConnection(false));
 connectEvents();
+fetchAdminStatus();
