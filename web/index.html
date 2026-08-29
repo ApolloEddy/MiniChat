@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MiniChat</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div>
+        <h1>MiniChat</h1>
+        <p>团队局域网交换板</p>
+      </div>
+      <div id="status" class="status offline"><span></span>正在连接</div>
+    </header>
+
+    <section id="messages" class="messages" aria-live="polite"></section>
+
+    <section class="composer">
+      <label class="name-field">
+        <span>昵称</span>
+        <input id="nickname" maxlength="40" autocomplete="nickname" placeholder="队员">
+      </label>
+      <textarea id="text" maxlength="1048576" rows="4" placeholder="粘贴哈希、链接或文字；Enter 发送，Shift+Enter 换行"></textarea>
+      <div class="actions">
+        <label class="file-button">
+          <input id="file" type="file">
+          <span>选择文件</span>
+        </label>
+        <span id="upload-state" class="upload-state"></span>
+        <button id="send" type="button">发送</button>
+      </div>
+    </section>
+  </main>
+
+  <template id="message-template">
+    <article class="message">
+      <div class="meta"><strong class="user"></strong><time></time></div>
+      <pre class="text"></pre>
+      <div class="file-card" hidden>
+        <a class="file-link"></a>
+        <span class="file-size"></span>
+        <code class="hash"></code>
+      </div>
+      <div class="message-actions">
+        <button class="copy" type="button">复制</button>
+      </div>
+    </article>
+  </template>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

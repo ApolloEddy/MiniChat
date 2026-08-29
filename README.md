@@ -1,138 +1,69 @@
-# MiniChat - 局域网聊天室
+# MiniChat
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Version-1.0.0--beta-orange" alt="Version">
-  <img src="https://img.shields.io/badge/.NET-8.0-blue" alt=".NET 8.0">
-  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-green" alt="Platform">
-  <img src="https://img.shields.io/badge/License-MIT-yellow" alt="License">
-</p>
+面向比赛现场的轻量局域网文字与文件交换工具。主机运行一个 Windows EXE，队友只需使用浏览器。服务不依赖互联网，不使用 UDP 广播、WebRTC、云端中转或反向连接。
 
-MiniChat 是一个基于 .NET 8.0 开发的轻量级局域网聊天室应用程序，支持自动服务器发现、实时消息通信、文件传输和图片共享等功能。
+## 网络结构
 
-## ✨ 功能特性
+- 主机内置 Wi-Fi：连接主办方网络，仅用于答题与提交。
+- 主机 USB 千兆网卡：连接团队交换机，固定为 `10.66.0.1/24`。
+- 队友电脑有线网卡：连接同一交换机，依次使用 `10.66.0.2/24`、`10.66.0.3/24` 等地址。
+- 团队网卡不设置默认网关和 DNS；MiniChat 只监听 `10.66.0.1:8080`。
 
-### 服务端功能
-- 🌐 **TCP 通信** - 稳定的 TCP 连接，支持多客户端并发
-- 📡 **UDP 组播** - 自动服务器发现，无需手动配置 IP
-- 👥 **用户管理** - 昵称验证、冲突检测、在线列表维护
-- 📢 **消息广播** - 实时消息推送到所有在线用户
-- 📁 **文件中转** - 支持用户间文件传输
-- 📝 **日志记录** - 完整的运行日志和聊天历史
+这套配置不会把队友流量转发到主办方网络。脚本不会启用 ICS、NAT、网络桥或 IP 转发；检测到相关配置、Wi-Fi/虚拟网卡或现有默认网关时会拒绝执行。使用前仍应确认比赛规则允许自建团队局域网。
 
-### 客户端功能
-- 🔍 **自动发现** - UDP 组播自动发现局域网服务器
-- 💬 **实时聊天** - 发送和接收文本消息
-- 🖼️ **图片发送** - 支持发送图片（Base64 编码）
-- 📤 **文件发送** - 向指定用户发送文件
-- 💓 **心跳保活** - 自动保持连接活跃
-- 🎨 **彩色界面** - 美观的控制台 UI
+## 使用
 
-## 🚀 快速开始
+从 GitHub Actions 下载 `MiniChat-windows-amd64.zip` 并提前解压到每台电脑。
 
-### 环境要求
-- [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+主机以管理员身份打开 PowerShell：
 
-### 编译运行
-
-```bash
-# 克隆项目
-git clone <repository-url>
-cd MiniChat
-
-# 编译解决方案
-dotnet build MiniChat.sln
-
-# 启动服务端
-dotnet run --project MiniChatServer
-
-# 启动客户端（新终端窗口）
-dotnet run --project MiniChatClient
+```powershell
+Get-NetAdapter -Physical
+Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\Start-Host.ps1 -AdapterName "以太网 2"
 ```
 
-### 使用说明
+`Start-Host.ps1` 会备份并配置指定网卡、添加仅限团队子网的 TCP 8080 入站规则，然后启动 MiniChat。正常关闭程序后会恢复该网卡；如果电脑断电或脚本异常终止，按屏幕显示的备份路径手动恢复。
 
-1. **启动服务端** - 首先运行 MiniChatServer
-2. **启动客户端** - 运行 MiniChatClient
-3. **输入昵称** - 支持中英文、数字和下划线（2-20字符）
-4. **开始聊天** - 直接输入消息发送
+每台队友电脑以管理员身份运行，地址不能重复：
 
-### 客户端命令
-
-| 命令 | 说明 |
-|------|------|
-| `/help` | 显示帮助信息 |
-| `/quit` 或 `/exit` | 退出聊天室 |
-| `/image <路径>` | 发送图片 |
-| `/file <用户> <路径>` | 发送文件给指定用户 |
-
-## 📁 项目结构
-
-```
-MiniChat/
-├── MiniChat.sln              # 解决方案文件
-├── README.md                 # 项目说明
-├── CHANGELOG.md              # 更新日志
-│
-├── MiniChatShared/           # 共享类库
-│   ├── Constants/
-│   │   ├── NetworkConstants.cs    # 网络常量和安全验证
-│   │   └── AppVersion.cs          # 版本信息
-│   ├── Models/
-│   │   └── Message.cs             # 消息模型
-│   ├── Logging/
-│   │   └── Logger.cs              # 日志记录器
-│   └── History/
-│       └── ChatHistory.cs         # 聊天历史管理
-│
-├── MiniChatServer/           # 服务端
-│   ├── Server/
-│   │   └── ChatServer.cs          # 服务器核心类
-│   ├── Client/
-│   │   └── ClientConnection.cs    # 客户端连接模型
-│   └── Program.cs                 # 入口文件
-│
-└── MiniChatClient/           # 客户端
-    ├── Client/
-    │   └── ChatClient.cs          # 客户端核心类
-    ├── UI/
-    │   └── UIRenderer.cs          # UI渲染器
-    └── Program.cs                 # 入口文件
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\Configure-Network.ps1 -Role Client -AdapterName "以太网" -Address 10.66.0.2
 ```
 
-## 🔧 配置参数
+随后浏览器访问 <http://10.66.0.1:8080>。其他电脑依次改为 `.3`、`.4`。
 
-主要配置在 `MiniChatShared/Constants/NetworkConstants.cs`:
+客户端比赛结束后恢复网卡：
 
-| 参数 | 默认值 | 说明 |
-|------|--------|------|
-| `TCP_PORT` | 5000 | TCP 服务端口 |
-| `MULTICAST_PORT` | 5001 | UDP 组播端口 |
-| `FILE_PORT` | 5002 | 文件传输端口 |
-| `MAX_CLIENTS` | 100 | 最大连接数 |
-| `MAX_FILE_SIZE` | 50MB | 最大文件大小 |
-| `MAX_IMAGE_SIZE` | 5MB | 最大图片大小 |
+```powershell
+.\scripts\Restore-Network.ps1 -BackupPath ".\data\network-backups\client-12-20260829-120000.json"
+```
 
-## 🔒 安全特性
+请使用配置脚本实际输出的备份文件名。拔掉专用 USB 网卡也会立即移除它的活动路由，但再次把该网卡用于正常上网前仍应恢复配置。
 
-- ✅ **昵称验证** - 仅允许安全字符，防止注入攻击
-- ✅ **路径验证** - 防止路径遍历攻击
-- ✅ **文件大小限制** - 防止资源耗尽攻击
-- ✅ **连接数限制** - 防止 DoS 攻击
-- ✅ **消息清理** - 移除危险控制字符
-- ✅ **IP 脱敏** - 日志中部分隐藏 IP 地址
+## 功能与边界
 
-## 🛠️ 技术栈
+- 实时文字消息，支持换行和最高 1 MiB 的长文本；内容按原文保存。
+- 一键复制文本；在局域网 HTTP 页面中自动使用兼容的剪贴板回退方案。
+- 文件上传、下载、进度显示和 SHA-256 校验值；默认单文件上限 512 MiB。
+- 消息保存在 `data/messages.jsonl`，文件保存在 `data/uploads`，重启后仍可查看。
+- 浏览器通过同一个 TCP 端口使用 HTTP 与 SSE，不依赖组播，因此不会再出现“本机通、两台电脑不通”的 UDP 发现问题。
+- 当前没有账号体系。它依靠物理隔离的团队交换机和只绑定专用网卡来限制访问，不应以 `0.0.0.0` 监听比赛方网络。
 
-- **.NET 8.0** - 跨平台运行时
-- **TCP/UDP** - 网络通信
-- **System.Text.Json** - JSON 序列化（AOT 安全）
-- **ConcurrentDictionary** - 线程安全集合
-- **XML** - 聊天历史存储
+## 本地开发
 
-## 📄 许可证
+需要 Go 1.22 或更高版本：
 
-MIT License
+```powershell
+go test ./...
+go build -trimpath -o MiniChat.exe .
+```
 
-## 🤝 贡献
+无需专用网卡的本机测试：
 
-欢迎提交 Issue 和 Pull Request！
+```powershell
+.\MiniChat.exe -listen 127.0.0.1:8080 -data .\test-data
+```
+
+项目仅使用 Go 标准库。发布后的队友电脑无需安装 Go 或任何运行库。
