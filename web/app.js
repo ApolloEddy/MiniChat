@@ -298,7 +298,8 @@ function renderAdmin(payload) {
   networkEnableElement.textContent = network.active ? '重新启用' : '启用';
   networkRepairElement.disabled = !network.active || !(status.CanRepair ?? status.canRepair) || adminBusy;
   networkRestoreElement.disabled = !network.active || adminBusy;
-  networkEnableElement.disabled = !networkAdapterElement.value || adminBusy;
+  const selectedOption = networkAdapterElement.options[networkAdapterElement.selectedIndex];
+  networkEnableElement.disabled = !networkAdapterElement.value || selectedOption?.disabled || adminBusy;
   networkAdapterElement.disabled = adminBusy;
   autoRepairElement.disabled = adminBusy;
   networkErrorElement.hidden = !network.lastError;
@@ -428,7 +429,7 @@ networkEnableElement.addEventListener('click', () => runAdminAction('/api/admin/
 }).catch(() => {}));
 networkRepairElement.addEventListener('click', () => runAdminAction('/api/admin/repair').catch(() => {}));
 networkRestoreElement.addEventListener('click', () => {
-  if (confirm('恢复该网卡启动前的设置？队友将立即断开。')) {
+  if (confirm('恢复原设置？当前连接会断开。')) {
     runAdminAction('/api/admin/restore').catch(() => {});
   }
 });

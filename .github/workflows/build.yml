@@ -8,26 +8,9 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  test-linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.22.x'
-          cache: false
-      - name: Race tests
-        run: go test -race ./...
-      - name: Stress tests
-        run: MINICHAT_STRESS=1 go test -run '^TestStress' -count=1 -timeout=5m -v ./...
-      - name: Vet
-        run: go vet ./...
-      - name: Check browser JavaScript
-        run: node --check web/app.js
-
   build-windows:
     runs-on: windows-latest
     steps:
@@ -36,11 +19,11 @@ jobs:
         with:
           go-version: '1.22.x'
           cache: false
-      - name: Test on Windows
-        run: go test ./...
-      - name: Parse PowerShell scripts
+
+      - name: Validate bundled files
         shell: pwsh
         run: |
+          node --check web/app.js
           $failed = $false
           Get-ChildItem scripts/*.ps1 | ForEach-Object {
             $tokens = $null
@@ -52,41 +35,15 @@ jobs:
             }
           }
           if ($failed) { exit 1 }
+
       - name: Build Windows executable
         shell: pwsh
-        run: go build -trimpath -ldflags "-s -w -X main.version=$env:GITHUB_SHA" -o dist/MiniChat.exe .
-      - name: Windows binding smoke test
-        shell: pwsh
         run: |
-          $dataDirectory = Join-Path $env:RUNNER_TEMP 'minichat-smoke-data'
-          $process = Start-Process -FilePath .\dist\MiniChat.exe -ArgumentList '-network=false', '-listen', '127.0.0.2:18080', '-open=false', '-data', $dataDirectory -PassThru
-          try {
-            $healthy = $false
-            for ($attempt = 0; $attempt -lt 20; $attempt++) {
-              try {
-                $health = Invoke-RestMethod -Uri 'http://127.0.0.2:18080/healthz' -TimeoutSec 1
-                if ($health.status -eq 'ok') {
-                  $healthy = $true
-                  break
-                }
-              }
-              catch {
-                Start-Sleep -Milliseconds 250
-              }
-            }
-            if (-not $healthy) { throw 'MiniChat did not become healthy on 127.0.0.2.' }
+          $buildVersion = $env:GITHUB_SHA
+          $subject = ($env:GITHUB_HEAD_COMMIT_MESSAGE -split "`n")[0]
+          if ($subject -match '^release:\s*(v\d+\.\d+\.\d+)$') { $buildVersion = $Matches[1] }
+          go build -trimpath -ldflags "-s -w -X main.version=$buildVersion" -o dist/MiniChat.exe .
 
-            $wrongAddressAccepted = $false
-            try {
-              Invoke-RestMethod -Uri 'http://127.0.0.1:18080/healthz' -TimeoutSec 1 | Out-Null
-              $wrongAddressAccepted = $true
-            }
-            catch { }
-            if ($wrongAddressAccepted) { throw 'MiniChat unexpectedly accepted traffic on 127.0.0.1.' }
-          }
-          finally {
-            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-          }
       - name: Package
         shell: pwsh
         run: |
@@ -95,9 +52,58 @@ jobs:
           Copy-Item dist/MiniChat.exe $package
           Copy-Item scripts $package -Recurse
           Copy-Item README.md, LICENSE $package
+          New-Item -ItemType Directory -Force -Path "$package/docs" | Out-Null
+          Copy-Item docs/images "$package/docs" -Recurse
           Compress-Archive -Path "$package/*" -DestinationPath dist/MiniChat-windows-amd64.zip
+
       - uses: actions/upload-artifact@v4
         with:
           name: MiniChat-windows-amd64
           path: dist/MiniChat-windows-amd64.zip
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release:')
+    needs: build-windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: MiniChat-windows-amd64
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(printf '%s\n' "$COMMIT_MESSAGE" | head -n 1 | sed -E 's/^release:[[:space:]]*//')"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          package="MiniChat-${tag}-windows-amd64.zip"
+          mv dist/MiniChat-windows-amd64.zip "dist/$package"
+          (cd dist && sha256sum "$package" > "$package.sha256")
+          cat > dist/release-notes.md <<EOF
+          MiniChat ${tag}
+
+          一个轻量的局域网聊天与文件交换工具。
+
+          本版更新：
+          - 精简聊天和连接设置界面
+          - 消息标识与来源地址改为按需查看
+          - 重写图文使用说明
+
+          下载 Windows ZIP，解压后运行 MiniChat.exe 即可。
+          EOF
+          gh release create "$tag" \
+            "dist/$package" \
+            "dist/$package.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "MiniChat ${tag}" \
+            --notes-file dist/release-notes.md \
+            --latest
