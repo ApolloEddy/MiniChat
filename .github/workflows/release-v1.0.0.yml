@@ -1,0 +1,118 @@
+name: release-v1.0.0
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release-v1.0.0.yml
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: v1.0.0
+  PACKAGE_NAME: MiniChat-v1.0.0-windows-amd64
+
+jobs:
+  release-windows:
+    if: github.event.head_commit.message == '发布 MiniChat v1.0.0'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+
+      - name: Test
+        run: go test ./...
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem scripts/*.ps1 | ForEach-Object {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | ForEach-Object { Write-Error "$($_.Extent.File):$($_.Extent.StartLineNumber): $($_.Message)" }
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Build Windows executable
+        shell: pwsh
+        run: go build -trimpath -ldflags "-s -w -X main.version=$env:RELEASE_TAG" -o dist/MiniChat.exe .
+
+      - name: Windows binding smoke test
+        shell: pwsh
+        run: |
+          $dataDirectory = Join-Path $env:RUNNER_TEMP 'minichat-release-smoke-data'
+          $process = Start-Process -FilePath .\dist\MiniChat.exe -ArgumentList '-network=false', '-listen', '127.0.0.2:18080', '-open=false', '-data', $dataDirectory -PassThru
+          try {
+            $healthy = $false
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+              try {
+                $health = Invoke-RestMethod -Uri 'http://127.0.0.2:18080/healthz' -TimeoutSec 1
+                if ($health.status -eq 'ok') {
+                  $healthy = $true
+                  break
+                }
+              }
+              catch {
+                Start-Sleep -Milliseconds 250
+              }
+            }
+            if (-not $healthy) { throw 'MiniChat did not become healthy on 127.0.0.2.' }
+          }
+          finally {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Package release
+        shell: pwsh
+        run: |
+          $package = "dist/$env:PACKAGE_NAME"
+          New-Item -ItemType Directory -Force -Path $package | Out-Null
+          Copy-Item dist/MiniChat.exe $package
+          Copy-Item scripts $package -Recurse
+          Copy-Item README.md, LICENSE $package
+          New-Item -ItemType Directory -Force -Path "$package/docs" | Out-Null
+          Copy-Item docs/images "$package/docs" -Recurse
+          Compress-Archive -Path "$package/*" -DestinationPath "dist/$env:PACKAGE_NAME.zip"
+          $hash = (Get-FileHash "dist/$env:PACKAGE_NAME.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $env:PACKAGE_NAME.zip" | Set-Content "dist/$env:PACKAGE_NAME.zip.sha256" -Encoding ascii
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          MiniChat 首个 Go 稳定版，面向比赛现场的隔离局域网文字与文件交换。
+
+          包含内容：
+          - MiniChat.exe（Windows amd64，无需安装 Go 或 .NET）
+          - 队友电脑配置与恢复脚本
+          - 完整 README 和截图教程
+          - SHA-256 校验文件
+
+          主要能力：
+          - 双网卡隔离，团队网卡不设置默认网关和 DNS
+          - 群聊式文字与文件交换，显示 UID、MID、时间戳和 SHA-256
+          - SSE 实时消息，不扫描端口
+          - 主机网络诊断、自动修复和安全恢复
+
+          使用前请确认比赛规则允许自建团队局域网。
+          '@ | Set-Content dist/release-notes.md -Encoding utf8
+
+          gh release create $env:RELEASE_TAG `
+            "dist/$env:PACKAGE_NAME.zip" `
+            "dist/$env:PACKAGE_NAME.zip.sha256" `
+            --repo $env:GITHUB_REPOSITORY `
+            --target $env:GITHUB_SHA `
+            --title "MiniChat v1.0.0" `
+            --notes-file dist/release-notes.md `
+            --latest
