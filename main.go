@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -33,8 +34,8 @@ func main() {
 	listenAddress := flag.String("listen", "10.66.0.1:8080", "团队局域网监听地址")
 	controlAddress := flag.String("control", "127.0.0.1:0", "仅主机可访问的控制台地址；端口 0 表示自动分配")
 	dataDirectory := flag.String("data", defaultData, "消息、文件和网络恢复点保存目录")
-	adapterOverride := flag.String("adapter", "", "首次启动时指定团队有线网卡名称")
-	manageNetwork := flag.Bool("network", runtime.GOOS == "windows", "自动配置并恢复团队网卡")
+	adapterOverride := flag.String("adapter", "", "显式指定并在启动时配置团队有线网卡")
+	manageNetwork := flag.Bool("network", runtime.GOOS == "windows", "提供局域网配置、诊断和恢复功能")
 	maxUploadMiB := flag.Int64("max-upload", 512, "单个文件大小上限（MiB）")
 	openBrowser := flag.Bool("open", true, "启动后打开浏览器")
 	showVersion := flag.Bool("version", false, "显示版本")
@@ -57,7 +58,7 @@ func main() {
 
 	if *manageNetwork {
 		if !networkControlSupported() {
-			log.Fatal("自动网络控制仅支持 Windows；其他系统请使用 -network=false")
+			log.Fatal("局域网网络控制仅支持 Windows；其他系统请使用 -network=false")
 		}
 		elevated, err := processIsElevated()
 		if err != nil {
@@ -94,6 +95,7 @@ func main() {
 	var networkManager *NetworkManager
 	var monitorCancel context.CancelFunc
 	browserURL := "http://" + *listenAddress
+	browserLaunchScheduled := false
 
 	if *manageNetwork {
 		scriptsDirectory := locateScriptsDirectory()
@@ -119,23 +121,41 @@ func main() {
 			log.Fatalf("启动本机控制台失败：%v", err)
 		}
 		browserURL = "http://" + controlServer.Address()
+		log.Printf("本机聊天已就绪：%s（尚未修改网卡）", browserURL)
+		if *openBrowser {
+			browserLaunchScheduled = true
+			go openBrowserWhenReady(browserURL)
+		}
 
 		monitorContext, cancel := context.WithCancel(context.Background())
 		monitorCancel = cancel
-		if err := networkManager.AutoConfigure(monitorContext, *adapterOverride); err != nil {
-			log.Printf("自动配置尚未完成：%v", err)
-			log.Printf("请在本机控制台 %s 中选择网卡并启用。", browserURL)
-		} else if err := teamServer.Start(); err != nil {
-			log.Printf("团队服务启动失败：%v", err)
-			rollbackContext, cancelRollback := context.WithTimeout(context.Background(), 45*time.Second)
-			if restoreErr := networkManager.Restore(rollbackContext); restoreErr != nil {
-				log.Printf("团队端口冲突后自动恢复网卡失败：%v", restoreErr)
+		recoveryReady := true
+		if err := networkManager.RecoverPreviousSession(monitorContext); err != nil {
+			recoveryReady = false
+			log.Printf("恢复上次网卡设置失败：%v", err)
+			log.Printf("请在本机控制台 %s 中点击“恢复电脑网络”。", browserURL)
+		}
+		if err := networkManager.Detect(monitorContext); err != nil {
+			log.Printf("有线网卡检测尚未完成：%v", err)
+		}
+
+		// Ordinary launches deliberately stay in local-only mode. Supplying
+		// -adapter is an explicit command-line opt-in for unattended setup.
+		if recoveryReady && strings.TrimSpace(*adapterOverride) != "" {
+			if err := networkManager.Configure(monitorContext, *adapterOverride); err != nil {
+				log.Printf("指定网卡配置失败：%v", err)
+			} else if err := teamServer.Start(); err != nil {
+				log.Printf("团队服务启动失败：%v", err)
+				rollbackContext, cancelRollback := context.WithTimeout(context.Background(), 45*time.Second)
+				if restoreErr := networkManager.Restore(rollbackContext); restoreErr != nil {
+					log.Printf("团队端口冲突后自动恢复网卡失败：%v", restoreErr)
+				} else {
+					log.Print("因团队端口不可用，网卡配置已自动回滚。请关闭占用程序或用 -listen 指定其他端口。")
+				}
+				cancelRollback()
 			} else {
-				log.Print("因团队端口不可用，网卡配置已自动回滚。请关闭占用程序或用 -listen 指定其他端口。")
+				log.Printf("团队局域网已启用：%s", "http://"+*listenAddress)
 			}
-			cancelRollback()
-		} else {
-			log.Printf("团队局域网已启用：%s", "http://"+*listenAddress)
 		}
 		networkManager.StartMonitor(monitorContext)
 	} else {
@@ -150,13 +170,8 @@ func main() {
 
 	log.Printf("MiniChat %s 已启动：%s", version, browserURL)
 	log.Printf("数据目录：%s", *dataDirectory)
-	if *openBrowser {
-		go func() {
-			time.Sleep(350 * time.Millisecond)
-			if err := launchBrowser(browserURL); err != nil {
-				log.Printf("未能自动打开浏览器，请手动访问 %s", browserURL)
-			}
-		}()
+	if *openBrowser && !browserLaunchScheduled {
+		go openBrowserWhenReady(browserURL)
 	}
 
 	signals := make(chan os.Signal, 1)
@@ -173,17 +188,44 @@ func main() {
 	}
 	_ = teamServer.Stop(shutdownContext)
 	if networkManager != nil {
+		networkWasChanged := networkManager.View().Active
 		if err := networkManager.Restore(shutdownContext); err != nil {
 			log.Printf("自动恢复网卡失败：%v", err)
 			log.Printf("恢复点保留在数据目录中，下次启动会再次尝试恢复。")
-		} else {
+		} else if networkWasChanged {
 			log.Print("团队网卡已恢复到程序启动前的设置。")
+		} else {
+			log.Print("电脑网络保持原样。")
 		}
 	}
 	if controlServer != nil {
 		_ = controlServer.Stop(shutdownContext)
 	}
 	close(shutdownComplete)
+}
+
+func openBrowserWhenReady(url string) {
+	transport := &http.Transport{Proxy: nil}
+	client := &http.Client{Transport: transport, Timeout: 250 * time.Millisecond}
+	defer transport.CloseIdleConnections()
+	readyURL := strings.TrimRight(url, "/") + "/healthz"
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		response, err := client.Get(readyURL)
+		if err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := launchBrowser(url); err != nil {
+		log.Printf("未能自动打开浏览器，请手动访问 %s", url)
+	}
 }
 
 func locateScriptsDirectory() string {

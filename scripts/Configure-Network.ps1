@@ -15,6 +15,8 @@ param(
     [ValidateRange(1, 65535)]
     [int]$Port = 8080,
 
+    [string]$SessionPath,
+
     [switch]$Json
 )
 
@@ -147,6 +149,31 @@ if (-not $PSCmdlet.ShouldProcess("$($adapter.Name) ($($adapter.InterfaceDescript
     return
 }
 
+$sessionWritten = $false
+if (-not [string]::IsNullOrWhiteSpace($SessionPath)) {
+    $sessionDirectory = Split-Path -Parent $SessionPath
+    if ([string]::IsNullOrWhiteSpace($sessionDirectory)) {
+        $sessionDirectory = (Get-Location).Path
+        $SessionPath = Join-Path $sessionDirectory $SessionPath
+    }
+    New-Item -ItemType Directory -Force -Path $sessionDirectory | Out-Null
+    $sessionMarker = [PSCustomObject]@{
+        adapterName = $adapter.Name
+        backupPath  = $backupPath
+        active      = $true
+    }
+    $temporarySessionPath = "$SessionPath.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($temporarySessionPath, ($sessionMarker | ConvertTo-Json -Compress), $utf8NoBom)
+        Move-Item -LiteralPath $temporarySessionPath -Destination $SessionPath -Force
+        $sessionWritten = $true
+    }
+    finally {
+        Remove-Item -LiteralPath $temporarySessionPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
 try {
     Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.PrefixOrigin -ne 'WellKnown' } |
@@ -171,11 +198,16 @@ try {
 catch {
     $configurationError = $_
     Write-Warning "配置失败，正在自动恢复原始网卡配置：$($configurationError.Exception.Message)"
+    $restored = $false
     try {
         & (Join-Path $PSScriptRoot 'Restore-Network.ps1') -BackupPath $backupPath
+        $restored = $true
     }
     catch {
         Write-Warning "自动恢复也失败。请使用以下备份手动恢复：$backupPath。错误：$($_.Exception.Message)"
+    }
+    if ($restored -and $sessionWritten) {
+        Remove-Item -LiteralPath $SessionPath -Force -ErrorAction SilentlyContinue
     }
     throw $configurationError
 }

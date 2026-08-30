@@ -250,18 +250,26 @@ function renderAdmin(payload) {
   adminAvailable = true;
 
   networkSummaryElement.className = 'network-summary';
-  if (!network.active) {
+  if (network.recoveryPending) {
+    networkSummaryElement.classList.add('fault');
+    networkTitleElement.textContent = '请恢复电脑网络';
+    networkMessageElement.textContent = network.lastError || '上次恢复没有完成，可以再次点击恢复。';
+  } else if (!network.active) {
     networkSummaryElement.classList.add('waiting');
-    networkTitleElement.textContent = '等待启用';
+    const restored = String(status.Message ?? status.message ?? '').includes('恢复');
+    networkTitleElement.textContent = restored ? '电脑网络已恢复' : '本机已就绪';
+    networkMessageElement.textContent = status.Message ?? status.message ??
+      '现在可以在这台电脑上测试聊天；需要其他电脑加入时，再建立局域网。';
   } else if (status.healthy && payload.teamRunning) {
     networkSummaryElement.classList.add('healthy');
-    networkTitleElement.textContent = '连接正常';
+    networkTitleElement.textContent = '局域网已建立';
+    networkMessageElement.textContent = '其他电脑现在可以加入聊天。';
   } else {
     networkSummaryElement.classList.add('fault');
-    networkTitleElement.textContent = '需要处理';
+    networkTitleElement.textContent = '局域网需要检查';
+    networkMessageElement.textContent = payload.teamError || network.lastError ||
+      status.Message || status.message || '请检查网线和所选网卡。';
   }
-  networkMessageElement.textContent = payload.teamError || network.lastError ||
-    (!network.active ? '选择网卡后启用。' : '');
 
   const previous = networkAdapterElement.value;
   networkAdapterElement.replaceChildren();
@@ -295,11 +303,13 @@ function renderAdmin(payload) {
   setDiagnostic('isolation', isolated);
 
   autoRepairElement.checked = network.autoRepair;
-  networkEnableElement.textContent = network.active ? '重新启用' : '启用';
-  networkRepairElement.disabled = !network.active || !(status.CanRepair ?? status.canRepair) || adminBusy;
+  networkEnableElement.textContent = network.active ? '重新建立局域网' : '建立局域网';
+  networkRepairElement.disabled = !network.active || network.recoveryPending ||
+    !(status.CanRepair ?? status.canRepair) || adminBusy;
   networkRestoreElement.disabled = !network.active || adminBusy;
   const selectedOption = networkAdapterElement.options[networkAdapterElement.selectedIndex];
-  networkEnableElement.disabled = !networkAdapterElement.value || selectedOption?.disabled || adminBusy;
+  networkEnableElement.disabled = network.recoveryPending || !networkAdapterElement.value ||
+    selectedOption?.disabled || adminBusy;
   networkAdapterElement.disabled = adminBusy;
   autoRepairElement.disabled = adminBusy;
   networkErrorElement.hidden = !network.lastError;
@@ -429,9 +439,7 @@ networkEnableElement.addEventListener('click', () => runAdminAction('/api/admin/
 }).catch(() => {}));
 networkRepairElement.addEventListener('click', () => runAdminAction('/api/admin/repair').catch(() => {}));
 networkRestoreElement.addEventListener('click', () => {
-  if (confirm('恢复原设置？当前连接会断开。')) {
-    runAdminAction('/api/admin/restore').catch(() => {});
-  }
+  runAdminAction('/api/admin/restore').catch(() => {});
 });
 autoRepairElement.addEventListener('change', () => runAdminAction('/api/admin/auto-repair', {
   enabled: autoRepairElement.checked

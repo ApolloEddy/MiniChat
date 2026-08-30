@@ -48,13 +48,14 @@ type NetworkStatus struct {
 }
 
 type NetworkView struct {
-	Supported   bool               `json:"supported"`
-	Active      bool               `json:"active"`
-	AutoRepair  bool               `json:"autoRepair"`
-	AdapterName string             `json:"adapterName"`
-	LastError   string             `json:"lastError,omitempty"`
-	Status      NetworkStatus      `json:"status"`
-	Candidates  []AdapterCandidate `json:"candidates"`
+	Supported       bool               `json:"supported"`
+	Active          bool               `json:"active"`
+	RecoveryPending bool               `json:"recoveryPending"`
+	AutoRepair      bool               `json:"autoRepair"`
+	AdapterName     string             `json:"adapterName"`
+	LastError       string             `json:"lastError,omitempty"`
+	Status          NetworkStatus      `json:"status"`
+	Candidates      []AdapterCandidate `json:"candidates"`
 }
 
 type networkConfig struct {
@@ -92,19 +93,20 @@ type NetworkManager struct {
 	configPath  string
 	sessionPath string
 
-	adapterName string
-	backupPath  string
-	active      bool
-	autoRepair  bool
-	lastError   string
-	status      NetworkStatus
-	candidates  []AdapterCandidate
-	runner      powerShellRunner
+	adapterName     string
+	backupPath      string
+	active          bool
+	recoveryPending bool
+	autoRepair      bool
+	lastError       string
+	status          NetworkStatus
+	candidates      []AdapterCandidate
+	runner          powerShellRunner
 }
 
 func NewNetworkManager(dataDir, scriptsDir, address string, port int) (*NetworkManager, error) {
 	if !networkControlSupported() {
-		return nil, errors.New("自动网络控制仅支持 Windows")
+		return nil, errors.New("局域网网络控制仅支持 Windows")
 	}
 	return newNetworkManager(dataDir, scriptsDir, address, port, runPowerShell)
 }
@@ -136,30 +138,52 @@ func newNetworkManager(dataDir, scriptsDir, address string, port int, runner pow
 func (m *NetworkManager) RecoverPreviousSession(ctx context.Context) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	_, err := m.recoverPreviousSessionLocked(ctx)
+	return err
+}
 
+func (m *NetworkManager) recoverPreviousSessionLocked(ctx context.Context) (bool, error) {
 	var session networkSession
 	if err := readJSONFile(m.sessionPath, &session); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return false, nil
 		}
 		message := fmt.Sprintf("读取上次会话失败：%v", err)
 		m.setLastError(message)
-		return errors.New(message)
+		return true, errors.New(message)
 	}
 	if !session.Active || session.BackupPath == "" {
 		_ = os.Remove(m.sessionPath)
-		return nil
+		return false, nil
 	}
+	m.mu.Lock()
+	m.adapterName = session.AdapterName
+	m.backupPath = session.BackupPath
+	m.active = true
+	m.recoveryPending = true
+	m.mu.Unlock()
 	if _, err := m.run(ctx, "Restore-Network.ps1", "-BackupPath", session.BackupPath, "-Json"); err != nil {
 		m.setLastError("上次程序异常退出，自动恢复失败：" + err.Error())
-		return errors.New(m.View().LastError)
+		return true, errors.New(m.View().LastError)
 	}
+	m.mu.Lock()
+	m.active = false
+	m.backupPath = ""
+	m.recoveryPending = false
+	m.lastError = ""
+	m.status = NetworkStatus{AdapterName: session.AdapterName, Message: "检测到上次未正常退出，电脑网络已恢复。"}
+	m.mu.Unlock()
 	if err := os.Remove(m.sessionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		m.mu.Lock()
+		m.active = true
+		m.recoveryPending = true
+		m.backupPath = session.BackupPath
+		m.mu.Unlock()
 		message := "旧网卡设置已恢复，但无法删除会话恢复点：" + err.Error()
 		m.setLastError(message)
-		return errors.New(message)
+		return true, errors.New(message)
 	}
-	return nil
+	return true, nil
 }
 
 func (m *NetworkManager) Detect(ctx context.Context) error {
@@ -188,25 +212,6 @@ func (m *NetworkManager) detectLocked(ctx context.Context) error {
 	return nil
 }
 
-func (m *NetworkManager) AutoConfigure(ctx context.Context, adapterOverride string) error {
-	if err := m.RecoverPreviousSession(ctx); err != nil {
-		return err
-	}
-	if err := m.Detect(ctx); err != nil {
-		return err
-	}
-	adapter := strings.TrimSpace(adapterOverride)
-	if adapter == "" {
-		adapter = m.View().AdapterName
-	}
-	if adapter == "" {
-		err := errors.New("无法唯一确定团队有线网卡，请在网络诊断面板中选择")
-		m.setLastError(err.Error())
-		return err
-	}
-	return m.Configure(ctx, adapter)
-}
-
 func (m *NetworkManager) Configure(ctx context.Context, adapter string) error {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
@@ -218,7 +223,11 @@ func (m *NetworkManager) Configure(ctx context.Context, adapter string) error {
 	m.mu.RLock()
 	active := m.active
 	currentAdapter := m.adapterName
+	recoveryPending := m.recoveryPending
 	m.mu.RUnlock()
+	if recoveryPending {
+		return errors.New("电脑网络仍在等待恢复，请先点击“恢复电脑网络”")
+	}
 	if active {
 		if currentAdapter == adapter {
 			return m.repairLocked(ctx)
@@ -229,9 +238,16 @@ func (m *NetworkManager) Configure(ctx context.Context, adapter string) error {
 	}
 
 	output, err := m.run(ctx, "Configure-Network.ps1", "-Role", "Host", "-AdapterName", adapter,
-		"-Address", m.address, "-Port", strconv.Itoa(m.port), "-Json")
+		"-Address", m.address, "-Port", strconv.Itoa(m.port), "-SessionPath", m.sessionPath, "-Json")
 	if err != nil {
-		m.setLastError("配置团队网卡失败：" + err.Error())
+		rolledBack, rollbackErr := m.recoverPreviousSessionLocked(ctx)
+		message := "配置团队网卡失败：" + err.Error()
+		if rollbackErr != nil {
+			message += "；自动恢复也失败：" + rollbackErr.Error()
+		} else if rolledBack {
+			message += "；电脑网络已恢复"
+		}
+		m.setLastError(message)
 		return errors.New(m.View().LastError)
 	}
 	var result configureResult
@@ -239,7 +255,14 @@ func (m *NetworkManager) Configure(ctx context.Context, adapter string) error {
 		if err == nil {
 			err = errors.New("配置脚本没有返回备份路径")
 		}
-		m.setLastError("解析配置结果失败：" + err.Error())
+		rolledBack, rollbackErr := m.recoverPreviousSessionLocked(ctx)
+		message := "解析配置结果失败：" + err.Error()
+		if rollbackErr != nil {
+			message += "；自动恢复也失败：" + rollbackErr.Error()
+		} else if rolledBack {
+			message += "；电脑网络已恢复"
+		}
+		m.setLastError(message)
 		return errors.New(m.View().LastError)
 	}
 
@@ -247,17 +270,22 @@ func (m *NetworkManager) Configure(ctx context.Context, adapter string) error {
 	m.adapterName = result.Adapter
 	m.backupPath = result.BackupPath
 	m.active = true
+	m.recoveryPending = false
 	m.lastError = ""
 	config := networkConfig{AdapterName: m.adapterName, AutoRepair: m.autoRepair}
 	session := networkSession{AdapterName: m.adapterName, BackupPath: m.backupPath, Active: true}
 	m.mu.Unlock()
 
 	if err := writeJSONAtomic(m.configPath, config); err != nil {
-		_ = m.restoreLocked(ctx)
+		if restoreErr := m.restoreLocked(ctx); restoreErr != nil {
+			return fmt.Errorf("保存网卡选择失败：%v；自动恢复也失败：%w", err, restoreErr)
+		}
 		return fmt.Errorf("保存网卡选择：%w", err)
 	}
 	if err := writeJSONAtomic(m.sessionPath, session); err != nil {
-		_ = m.restoreLocked(ctx)
+		if restoreErr := m.restoreLocked(ctx); restoreErr != nil {
+			return fmt.Errorf("保存恢复点失败：%v；自动恢复也失败：%w", err, restoreErr)
+		}
 		return fmt.Errorf("保存恢复点：%w", err)
 	}
 	if err := m.refreshLocked(ctx); err != nil {
@@ -280,7 +308,11 @@ func (m *NetworkManager) repairLocked(ctx context.Context) error {
 	m.mu.RLock()
 	active := m.active
 	adapter := m.adapterName
+	recoveryPending := m.recoveryPending
 	m.mu.RUnlock()
+	if recoveryPending {
+		return errors.New("电脑网络仍在等待恢复，请先点击“恢复电脑网络”")
+	}
 	if !active {
 		return errors.New("团队网络尚未启用")
 	}
@@ -305,19 +337,32 @@ func (m *NetworkManager) restoreLocked(ctx context.Context) error {
 	backupPath := m.backupPath
 	m.mu.RUnlock()
 	if !active {
+		_, err := m.recoverPreviousSessionLocked(ctx)
+		if err != nil {
+			return err
+		}
 		return nil
 	}
 	if _, err := m.run(ctx, "Restore-Network.ps1", "-BackupPath", backupPath, "-Json"); err != nil {
+		m.mu.Lock()
+		m.recoveryPending = true
+		m.mu.Unlock()
 		m.setLastError("恢复原网卡设置失败：" + err.Error())
 		return errors.New(m.View().LastError)
 	}
 	m.mu.Lock()
 	m.active = false
 	m.backupPath = ""
+	m.recoveryPending = false
 	m.lastError = ""
 	m.status = NetworkStatus{AdapterName: m.adapterName, Message: "已恢复该网卡启动前的设置。"}
 	m.mu.Unlock()
 	if err := os.Remove(m.sessionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		m.mu.Lock()
+		m.active = true
+		m.recoveryPending = true
+		m.backupPath = backupPath
+		m.mu.Unlock()
 		message := "网卡已恢复，但无法删除会话恢复点：" + err.Error()
 		m.setLastError(message)
 		return errors.New(message)
@@ -375,8 +420,12 @@ func (m *NetworkManager) StartMonitor(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				_ = m.Refresh(ctx)
 				view := m.View()
+				if !view.Active || view.RecoveryPending {
+					continue
+				}
+				_ = m.Refresh(ctx)
+				view = m.View()
 				if view.Active && view.AutoRepair && !view.Status.Healthy && view.Status.CanRepair &&
 					view.Status.AdapterUp && view.Status.ExternalDefaultGatewayFound {
 					_ = m.Repair(ctx)
@@ -390,13 +439,14 @@ func (m *NetworkManager) View() NetworkView {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return NetworkView{
-		Supported:   true,
-		Active:      m.active,
-		AutoRepair:  m.autoRepair,
-		AdapterName: m.adapterName,
-		LastError:   m.lastError,
-		Status:      m.status,
-		Candidates:  append([]AdapterCandidate(nil), m.candidates...),
+		Supported:       true,
+		Active:          m.active,
+		RecoveryPending: m.recoveryPending,
+		AutoRepair:      m.autoRepair,
+		AdapterName:     m.adapterName,
+		LastError:       m.lastError,
+		Status:          m.status,
+		Candidates:      append([]AdapterCandidate(nil), m.candidates...),
 	}
 }
 

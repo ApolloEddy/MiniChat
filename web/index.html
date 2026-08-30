@@ -12,7 +12,7 @@
     <header>
       <h1>MiniChat</h1>
       <div class="header-actions">
-        <button id="network-open" class="network-open" type="button" hidden>连接设置</button>
+        <button id="network-open" class="network-open" type="button" hidden>局域网</button>
         <div id="status" class="status offline"><span></span>正在连接</div>
       </div>
     </header>
@@ -64,7 +64,7 @@
   <dialog id="network-dialog" class="network-dialog">
     <div class="dialog-heading">
       <div>
-        <h2>连接设置</h2>
+        <h2>局域网设置</h2>
       </div>
       <button id="network-close" class="icon-button" type="button" aria-label="关闭">×</button>
     </div>
@@ -98,10 +98,10 @@
 
     <p id="network-error" class="network-error" hidden></p>
     <div class="network-actions">
-      <button id="network-enable" type="button">启用</button>
-      <button id="network-repair" type="button">修复</button>
-      <button id="network-restore" class="secondary" type="button">恢复</button>
-      <button id="network-shutdown" class="danger" type="button">退出</button>
+      <button id="network-enable" type="button">建立局域网</button>
+      <button id="network-restore" class="secondary" type="button">恢复电脑网络</button>
+      <button id="network-repair" class="secondary" type="button">修复连接</button>
+      <button id="network-shutdown" class="danger" type="button">退出 MiniChat</button>
     </div>
   </dialog>
 
