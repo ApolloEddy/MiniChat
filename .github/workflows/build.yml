@@ -40,7 +40,7 @@ jobs:
         shell: pwsh
         run: |
           $buildVersion = $env:GITHUB_SHA
-          $subject = ($env:GITHUB_HEAD_COMMIT_MESSAGE -split "`n")[0]
+          $subject = (git log -1 --pretty=%s).Trim()
           if ($subject -match '^release:\s*(v\d+\.\d+\.\d+)$') { $buildVersion = $Matches[1] }
           go build -trimpath -ldflags "-s -w -X main.version=$buildVersion" -o dist/MiniChat.exe .
 
